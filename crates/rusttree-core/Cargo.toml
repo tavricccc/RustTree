@@ -1,0 +1,11 @@
+[package]
+name = "rusttree-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rayon.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

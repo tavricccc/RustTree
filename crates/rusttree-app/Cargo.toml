@@ -1,0 +1,9 @@
+[package]
+name = "rusttree-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cpui = "0.4"
+rusttree-core = { path = "../rusttree-core" }
