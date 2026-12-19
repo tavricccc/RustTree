@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use cpui::{App, Bitmap, IconName, Options, Ui};
 use rusttree_core::{format_bytes, format_count};
 
+use i18n::Lang;
 use settings::{Settings, SettingsFile};
 use state::{AppState, ScanStatus};
 
@@ -99,7 +100,6 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
     let lang = state.lang;
     let tr = lang.tr();
     let notice = state.active_notice().map(str::to_string);
-    let mut toggle_lang = false;
 
     ui.row().w_fill().h(28).px(16).gap(12).children(|ui| {
         // Left: notice > live scan progress > scan error > hovered/selected path > idle.
@@ -173,7 +173,7 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
             ui.text(tr.status_idle).text_sm().muted().w_fill();
         }
 
-        // Right: what is lost without administrator rights, and the 繁中 / EN toggle.
+        // Right: what is lost without administrator rights, and the language.
         if cfg!(windows) && !state.elevated {
             let mut warning = theme;
             warning.foreground = theme.warning;
@@ -195,17 +195,31 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
             }
         }
 
-        let lang_btn = ui.button(lang.switch_label()).ghost().small().response();
-        ui.tooltip(&lang_btn, lang.switch_tooltip());
-        if lang_btn.clicked() {
-            toggle_lang = true;
-        }
+        show_language_menu(ui, state);
     });
+}
 
-    if toggle_lang {
-        let next = state.toggle_lang();
-        ui.set_locale(next.cpui_locale());
-    }
+fn show_language_menu(ui: &mut Ui<'_>, state: &mut AppState) {
+    let label = state.lang.tr().language;
+    let button = ui
+        .button(label)
+        .ghost()
+        .small()
+        .icon(IconName::Globe)
+        .icon_only()
+        .tooltip(label)
+        .response();
+    ui.with_theme(palette::menu_theme(ui.theme()), |ui| {
+        ui.dropdown_menu(&button).children(|ui| {
+            for lang in Lang::ALL {
+                let item = ui.menu_item(lang.name()).checked(lang == state.lang);
+                if item.clicked() {
+                    state.lang = lang;
+                    ui.set_locale(lang.cpui_locale());
+                }
+            }
+        });
+    });
 }
 
 /// The folder to scan from the command line, as the Explorer menu passes it.
@@ -580,6 +594,28 @@ mod interaction_tests {
     }
 
     #[test]
+    fn the_globe_lists_the_languages() {
+        let mut d = Driver::new();
+        assert_eq!(d.app.state.lang, Lang::ZhTw);
+        let click = |d: &mut Driver, x: f32, y: f32| {
+            d.ctx.input.pointer = Some((x, y));
+            d.frame();
+            (d.ctx.input.pressed, d.ctx.input.down) = (true, true);
+            d.frame();
+            (d.ctx.input.pressed, d.ctx.input.down) = (false, false);
+            d.ctx.input.released = true;
+            d.frame();
+            d.ctx.input.released = false;
+            d.frame();
+        };
+        click(&mut d, SIZE.0 - 30.0, SIZE.1 - 14.0);
+        assert_eq!(d.app.state.lang, Lang::ZhTw, "opening changes nothing");
+        // The last of the list, right above the button.
+        click(&mut d, SIZE.0 - 120.0, SIZE.1 - 47.0);
+        assert_eq!(d.app.state.lang, Lang::En);
+    }
+
+    #[test]
     fn up_leads_back_to_the_scanned_folder() {
         let mut d = Driver::new();
         let root = d.row(0);
@@ -648,6 +684,11 @@ mod preview {
         let tree = rusttree_core::scan_path(target.as_ref(), options, |_| {}).expect("scan");
         let mut app = RustTreeApp::new();
         let mut tree = Some(tree);
+        let lang = std::env::var("RUSTTREE_PREVIEW_LANG").unwrap_or_default();
+        let lang = Lang::ALL.into_iter().find(|known| known.code() == lang);
+        app.state.lang = lang.unwrap_or_default();
+        app.state.custom_folder = Some(target.clone().into());
+        app.state.selected_target = target;
 
         for (name, theme) in [
             ("empty", palette::light_theme()),
@@ -658,6 +699,7 @@ mod preview {
             ("dialog", palette::light_theme()),
             ("filter", palette::light_theme()),
             ("cleanup", palette::light_theme()),
+            ("language", palette::light_theme()),
             ("filtered", palette::light_theme()),
         ] {
             match name {
@@ -678,8 +720,11 @@ mod preview {
                 }
                 _ => {}
             }
+            // Only one image needs the hint about missing rights.
+            app.state.elevated = name != "empty";
             let mut canvas = Offscreen::new(w, h, 1.5).expect("offscreen target");
             let mut ctx = Context::new(theme);
+            ctx.set_locale(app.state.lang.cpui_locale());
             let started = Instant::now();
             for _ in 0..4 {
                 ctx.frame(&mut canvas, &mut app);
@@ -695,6 +740,14 @@ mod preview {
                     ctx.input.pointer = Some((320.0, 190.0));
                     ctx.frame(&mut canvas, &mut app);
                     ctx.input.secondary = true;
+                }
+                "language" => {
+                    ctx.input.pointer = Some((w - 30.0, h - 14.0));
+                    ctx.frame(&mut canvas, &mut app);
+                    (ctx.input.pressed, ctx.input.down) = (true, true);
+                    ctx.frame(&mut canvas, &mut app);
+                    (ctx.input.pressed, ctx.input.down) = (false, false);
+                    ctx.input.released = true;
                 }
                 "dialog" => ctx
                     .input

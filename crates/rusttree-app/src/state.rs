@@ -571,11 +571,6 @@ impl AppState {
         self.appearance
     }
 
-    pub fn toggle_lang(&mut self) -> Lang {
-        self.lang = self.lang.toggle();
-        self.lang
-    }
-
     pub fn set_sort(&mut self, col: SortColumn) {
         if self.sort_col == col {
             self.sort_order = self.sort_order.toggle();

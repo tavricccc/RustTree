@@ -38,7 +38,6 @@ impl Default for Settings {
     }
 }
 
-const LANGS: [(&str, Lang); 2] = [("zh-TW", Lang::ZhTw), ("en", Lang::En)];
 const APPEARANCES: [(&str, Appearance); 3] = [
     ("system", Appearance::System),
     ("light", Appearance::Light),
@@ -80,7 +79,10 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let value = value.trim();
             match key.trim() {
-                "language" => read(&LANGS, value, &mut s.lang),
+                "language" => {
+                    let known = Lang::ALL.into_iter().find(|lang| lang.code() == value);
+                    s.lang = known.unwrap_or(s.lang);
+                }
                 "theme" => read(&APPEARANCES, value, &mut s.appearance),
                 "sort_column" => read(&COLUMNS, value, &mut s.sort_col),
                 "sort_order" => read(&ORDERS, value, &mut s.sort_order),
@@ -99,7 +101,7 @@ impl Settings {
         format!(
             "language={}\ntheme={}\nsort_column={}\nsort_order={}\ntreemap_height={}\n\
              extensions_width={}\nwindow_width={}\nwindow_height={}\nmaximized={}\n",
-            name(&LANGS, &self.lang),
+            self.lang.code(),
             name(&APPEARANCES, &self.appearance),
             name(&COLUMNS, &self.sort_col),
             name(&ORDERS, &self.sort_order),

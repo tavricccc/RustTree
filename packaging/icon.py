@@ -7,7 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-ASSETS = Path(__file__).parent.parent / "crates" / "rusttree-app" / "assets"
+ROOT = Path(__file__).parent.parent
+ASSETS = ROOT / "crates" / "rusttree-app" / "assets"
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 WINDOW_SIZE = 64
 OVERSAMPLE = 8
@@ -37,3 +38,5 @@ images[-1].save(
     ASSETS / "icon.ico", sizes=[(s, s) for s in SIZES], append_images=images[:-1]
 )
 (ASSETS / f"icon-{WINDOW_SIZE}.rgba").write_bytes(draw(WINDOW_SIZE).tobytes())
+(ROOT / "docs").mkdir(exist_ok=True)
+images[-1].save(ROOT / "docs" / "icon.png")

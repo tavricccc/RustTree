@@ -11,10 +11,22 @@ pub enum Lang {
 }
 
 impl Lang {
-    pub fn toggle(self) -> Self {
+    /// Every language, in the order of the language menu.
+    pub const ALL: [Self; 2] = [Self::ZhTw, Self::En];
+
+    /// The language's name in itself, so that its readers find it in any language.
+    pub fn name(self) -> &'static str {
         match self {
-            Lang::ZhTw => Lang::En,
-            Lang::En => Lang::ZhTw,
+            Lang::ZhTw => "繁體中文",
+            Lang::En => "English",
+        }
+    }
+
+    /// How the settings file names the language.
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::ZhTw => "zh-TW",
+            Lang::En => "en",
         }
     }
 
@@ -22,20 +34,6 @@ impl Lang {
         match self {
             Lang::ZhTw => Locale::zh_tw(),
             Lang::En => Locale::en(),
-        }
-    }
-
-    pub fn switch_label(self) -> &'static str {
-        match self {
-            Lang::ZhTw => "繁中",
-            Lang::En => "EN",
-        }
-    }
-
-    pub fn switch_tooltip(self) -> &'static str {
-        match self {
-            Lang::ZhTw => "Switch to English",
-            Lang::En => "切換為繁體中文",
         }
     }
 
@@ -316,6 +314,7 @@ pub struct Strings {
     pub notice_cancelled: &'static str,
     pub notice_no_path: &'static str,
     pub admin_tip: &'static str,
+    pub language: &'static str,
     pub ext_sidebar_title: &'static str,
     pub ext_sidebar_empty: &'static str,
 }
@@ -390,6 +389,7 @@ const ZH_TW: Strings = Strings {
     notice_cancelled: "已取消掃描",
     notice_no_path: "找不到這個路徑",
     admin_tip: "以系統管理員身分執行，掃描會更快",
+    language: "語言",
     ext_sidebar_title: "副檔名",
     ext_sidebar_empty: "無副檔名資料",
 };
@@ -464,6 +464,7 @@ const EN: Strings = Strings {
     notice_cancelled: "Scan cancelled",
     notice_no_path: "This path does not exist",
     admin_tip: "Run as administrator for faster scans",
+    language: "Language",
     ext_sidebar_title: "Extensions",
     ext_sidebar_empty: "No extensions",
 };
