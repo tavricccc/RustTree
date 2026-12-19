@@ -1,3 +1,6 @@
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+
 use crate::{DiskTree, NodeId};
 
 #[derive(Debug, Clone, Copy)]
@@ -11,8 +14,10 @@ pub struct TreemapRect {
     pub depth: u8,
     /// True when this directory rect has children laid out inside it below `header_h`.
     pub is_container: bool,
-    /// Reserved top header strip height (in px) for container directories so labels never overlap children.
+    /// Reserved top header strip height (in px) for large container directories (`0.0` when compact).
     pub header_h: f32,
+    /// Non-zero when this tile aggregates tiny skipped items under `node_id` (the parent directory).
+    pub other_count: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -20,13 +25,50 @@ pub struct TreemapLayout {
     pub rects: Vec<TreemapRect>,
 }
 
-const MAX_DEPTH: u8 = 3;
-const MIN_RECT_DIM: f32 = 5.0;
-const MIN_CONTAINER_W: f32 = 86.0;
-const MIN_CONTAINER_H: f32 = 44.0;
+const MAX_DEPTH: u8 = 8;
+const MIN_RECT_DIM: f32 = 4.0;
+const MIN_SUBDIVIDE_W: f32 = 28.0;
+const MIN_SUBDIVIDE_H: f32 = 28.0;
+const MIN_HEADER_W: f32 = 110.0;
+const MIN_HEADER_H: f32 = 56.0;
 const CONTAINER_HEADER_H: f32 = 18.0;
 const CONTAINER_PAD: f32 = 2.0;
-const SIBLING_GAP: f32 = 1.5;
+const SIBLING_GAP: f32 = 1.0;
+/// Minimum item area in px^2 before tiny tail items are merged into an "Other N items" tile.
+const MIN_ITEM_AREA_PX2: f64 = 14.0;
+
+#[derive(Debug, Clone, Copy)]
+struct ExpandJob {
+    area: f32,
+    rect_idx: usize,
+    node_id: NodeId,
+    inner_x: f32,
+    inner_y: f32,
+    inner_w: f32,
+    inner_h: f32,
+    depth: u8,
+}
+
+impl PartialEq for ExpandJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.area.to_bits() == other.area.to_bits() && self.rect_idx == other.rect_idx
+    }
+}
+impl Eq for ExpandJob {}
+
+impl PartialOrd for ExpandJob {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ExpandJob {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.area
+            .total_cmp(&other.area)
+            .then_with(|| other.rect_idx.cmp(&self.rect_idx))
+    }
+}
 
 impl TreemapLayout {
     pub fn compute(
@@ -47,7 +89,10 @@ impl TreemapLayout {
         }
 
         let mut rects = Vec::with_capacity(max_rects.min(4096));
-        layout_children(
+        let mut heap: BinaryHeap<ExpandJob> = BinaryHeap::new();
+
+        // Lay out root's direct children first.
+        layout_children_into(
             tree,
             root,
             0.0,
@@ -57,18 +102,51 @@ impl TreemapLayout {
             0,
             max_rects,
             &mut rects,
+            &mut heap,
         );
+
+        // Best-first expansion by area: always expand the largest visible directory first
+        // so the rect budget is distributed evenly across the entire disk.
+        // Because parents are already pushed to `rects` before they enter `heap`,
+        // every parent is strictly emitted before its children (preserving paint & hit_test order).
+        while let Some(job) = heap.pop() {
+            if rects.len() >= max_rects {
+                break;
+            }
+            let before = rects.len();
+            layout_children_into(
+                tree,
+                job.node_id,
+                job.inner_x,
+                job.inner_y,
+                job.inner_w,
+                job.inner_h,
+                job.depth,
+                max_rects,
+                &mut rects,
+                &mut heap,
+            );
+            // Only mark as container if children were actually emitted; otherwise leave it as a solid leaf tile.
+            if rects.len() == before && job.rect_idx < rects.len() {
+                rects[job.rect_idx].is_container = false;
+                rects[job.rect_idx].header_h = 0.0;
+            }
+        }
+
         Self { rects }
     }
 
     /// Returns the deepest / most specific `NodeId` containing `(x, y)`.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
-        for r in self.rects.iter().rev() {
-            if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
-                return Some(r.node_id);
-            }
-        }
-        None
+        self.hit_test_rect(x, y).map(|r| r.node_id)
+    }
+
+    /// Returns the deepest `TreemapRect` containing `(x, y)` (useful for detecting synthetic "other" tiles).
+    pub fn hit_test_rect(&self, x: f32, y: f32) -> Option<&TreemapRect> {
+        self.rects
+            .iter()
+            .rev()
+            .find(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
     }
 }
 
@@ -82,8 +160,15 @@ fn node_weight(tree: &DiskTree, id: NodeId) -> f64 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LayoutItem {
+    node_id: NodeId,
+    area: f64,
+    other_count: u32,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn layout_children(
+fn layout_children_into(
     tree: &DiskTree,
     parent: NodeId,
     x: f32,
@@ -93,12 +178,13 @@ fn layout_children(
     depth: u8,
     max_rects: usize,
     out: &mut Vec<TreemapRect>,
+    heap: &mut BinaryHeap<ExpandJob>,
 ) {
     if w < MIN_RECT_DIM || h < MIN_RECT_DIM || out.len() >= max_rects {
         return;
     }
 
-    let mut items: Vec<(NodeId, f64)> = tree
+    let mut raw: Vec<(NodeId, f64)> = tree
         .children(parent)
         .into_iter()
         .filter_map(|id| {
@@ -111,14 +197,14 @@ fn layout_children(
         })
         .collect();
 
-    if items.is_empty() {
+    if raw.is_empty() {
         return;
     }
 
     // Sort descending by weight for optimal squarified aspect ratios.
-    items.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    raw.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
 
-    let total_weight: f64 = items.iter().map(|(_, wt)| *wt).sum();
+    let total_weight: f64 = raw.iter().map(|(_, wt)| *wt).sum();
     if total_weight <= 0.0 {
         return;
     }
@@ -126,9 +212,42 @@ fn layout_children(
     let total_area = (w as f64) * (h as f64);
     let scale = total_area / total_weight;
 
-    // Convert weights to target areas in px^2.
-    for (_, wt) in &mut items {
-        *wt *= scale;
+    // Convert weights to target areas in px^2 and merge tiny tail items into one
+    // "Other N items" block so folders like WinSxS never leave unexplained empty holes.
+    let remaining_budget = max_rects.saturating_sub(out.len());
+    if remaining_budget == 0 {
+        return;
+    }
+
+    let mut items: Vec<LayoutItem> = Vec::with_capacity(raw.len().min(remaining_budget));
+    let mut tail_area = 0.0f64;
+    let mut tail_count = 0u32;
+
+    for (nid, wt) in raw {
+        let area = wt * scale;
+        let must_merge_for_budget = remaining_budget > 1 && items.len() + 1 >= remaining_budget;
+        if (area < MIN_ITEM_AREA_PX2 && !items.is_empty()) || must_merge_for_budget {
+            tail_area += area;
+            tail_count = tail_count.saturating_add(1);
+        } else {
+            items.push(LayoutItem {
+                node_id: nid,
+                area,
+                other_count: 0,
+            });
+        }
+    }
+
+    if tail_count > 0 && tail_area > 0.0 {
+        items.push(LayoutItem {
+            node_id: parent,
+            area: tail_area,
+            other_count: tail_count,
+        });
+    }
+
+    if items.is_empty() {
+        return;
     }
 
     let mut rx = x as f64;
@@ -137,8 +256,8 @@ fn layout_children(
     let mut rh = h as f64;
 
     let mut idx = 0usize;
-    let mut row: Vec<(NodeId, f64)> = Vec::new();
-    let mut laid_out: Vec<(NodeId, f32, f32, f32, f32)> = Vec::with_capacity(items.len());
+    let mut row: Vec<LayoutItem> = Vec::new();
+    let mut laid_out: Vec<(LayoutItem, f32, f32, f32, f32)> = Vec::with_capacity(items.len());
 
     while idx < items.len() && rw >= 1.0 && rh >= 1.0 {
         row.clear();
@@ -147,14 +266,14 @@ fn layout_children(
             break;
         }
 
-        let mut row_sum = items[idx].1;
-        let mut row_max = items[idx].1;
-        let mut row_min = items[idx].1;
+        let mut row_sum = items[idx].area;
+        let mut row_max = items[idx].area;
+        let mut row_min = items[idx].area;
         row.push(items[idx]);
         idx += 1;
 
         while idx < items.len() {
-            let cand = items[idx].1;
+            let cand = items[idx].area;
             let cur_worst = worst_ratio(row_sum, row_max, row_min, short_side);
             let next_sum = row_sum + cand;
             let next_max = row_max.max(cand);
@@ -177,34 +296,32 @@ fn layout_children(
         }
 
         if rw >= rh {
-            // Vertical strip along the left edge.
             let strip_w = (row_sum / rh).min(rw);
             let mut cy = ry;
-            for (k, &(nid, area)) in row.iter().enumerate() {
+            for (k, &item) in row.iter().enumerate() {
                 let item_h = if k + 1 == row.len() {
                     (ry + rh - cy).max(0.0)
                 } else {
-                    (area / strip_w).min((ry + rh - cy).max(0.0))
+                    (item.area / strip_w).min((ry + rh - cy).max(0.0))
                 };
                 if let Some((px, py, pw, ph)) = inset_rect(rx, cy, strip_w, item_h, x, y, w, h) {
-                    laid_out.push((nid, px, py, pw, ph));
+                    laid_out.push((item, px, py, pw, ph));
                 }
                 cy += item_h;
             }
             rx += strip_w;
             rw = (rw - strip_w).max(0.0);
         } else {
-            // Horizontal strip along the top edge.
             let strip_h = (row_sum / rw).min(rh);
             let mut cx = rx;
-            for (k, &(nid, area)) in row.iter().enumerate() {
+            for (k, &item) in row.iter().enumerate() {
                 let item_w = if k + 1 == row.len() {
                     (rx + rw - cx).max(0.0)
                 } else {
-                    (area / strip_h).min((rx + rw - cx).max(0.0))
+                    (item.area / strip_h).min((rx + rw - cx).max(0.0))
                 };
                 if let Some((px, py, pw, ph)) = inset_rect(cx, ry, item_w, strip_h, x, y, w, h) {
-                    laid_out.push((nid, px, py, pw, ph));
+                    laid_out.push((item, px, py, pw, ph));
                 }
                 cx += item_w;
             }
@@ -213,31 +330,53 @@ fn layout_children(
         }
     }
 
-    for (nid, cx, cy, cw, ch) in laid_out {
+    for (item, cx, cy, cw, ch) in laid_out {
         if out.len() >= max_rects {
             break;
         }
-        if cw < MIN_RECT_DIM || ch < MIN_RECT_DIM {
+        if cw < 1.5 || ch < 1.5 {
             continue;
         }
 
-        let node = tree.node(nid);
-        let color_rgb = tree.color_for_node(nid);
-        let will_subdivide = node.is_dir
+        if item.other_count > 0 {
+            out.push(TreemapRect {
+                node_id: item.node_id,
+                x: cx,
+                y: cy,
+                w: cw,
+                h: ch,
+                color_rgb: 0x71717A,
+                depth,
+                is_container: false,
+                header_h: 0.0,
+                other_count: item.other_count,
+            });
+            continue;
+        }
+
+        let node = tree.node(item.node_id);
+        let color_rgb = tree.treemap_color_for_node(item.node_id);
+
+        let can_subdivide = node.is_dir
             && !node.first_child.is_none()
             && depth + 1 < MAX_DEPTH
-            && cw >= MIN_CONTAINER_W
-            && ch >= MIN_CONTAINER_H
+            && cw >= MIN_SUBDIVIDE_W
+            && ch >= MIN_SUBDIVIDE_H
             && out.len() + 1 < max_rects;
 
-        let header_h = if will_subdivide {
-            CONTAINER_HEADER_H
-        } else {
-            0.0
-        };
+        let show_header = can_subdivide && cw >= MIN_HEADER_W && ch >= MIN_HEADER_H;
+        let header_h = if show_header { CONTAINER_HEADER_H } else { 0.0 };
+        let pad = if show_header { CONTAINER_PAD } else { 0.0 };
 
+        let inner_x = cx + pad;
+        let inner_y = cy + header_h + if show_header { 1.0 } else { 0.0 };
+        let inner_w = cw - pad * 2.0;
+        let inner_h = ch - header_h - pad - if show_header { 1.0 } else { 0.0 };
+        let will_subdivide = can_subdivide && inner_w >= MIN_RECT_DIM && inner_h >= MIN_RECT_DIM;
+
+        let rect_idx = out.len();
         out.push(TreemapRect {
-            node_id: nid,
+            node_id: item.node_id,
             x: cx,
             y: cy,
             w: cw,
@@ -245,27 +384,21 @@ fn layout_children(
             color_rgb,
             depth,
             is_container: will_subdivide,
-            header_h,
+            header_h: if will_subdivide { header_h } else { 0.0 },
+            other_count: 0,
         });
 
         if will_subdivide {
-            let inner_x = cx + CONTAINER_PAD;
-            let inner_y = cy + header_h + 1.0;
-            let inner_w = cw - CONTAINER_PAD * 2.0;
-            let inner_h = ch - header_h - CONTAINER_PAD - 1.0;
-            if inner_w >= MIN_RECT_DIM && inner_h >= MIN_RECT_DIM {
-                layout_children(
-                    tree,
-                    nid,
-                    inner_x,
-                    inner_y,
-                    inner_w,
-                    inner_h,
-                    depth + 1,
-                    max_rects,
-                    out,
-                );
-            }
+            heap.push(ExpandJob {
+                area: inner_w * inner_h,
+                rect_idx,
+                node_id: item.node_id,
+                inner_x,
+                inner_y,
+                inner_w,
+                inner_h,
+                depth: depth + 1,
+            });
         }
     }
 }
@@ -280,8 +413,6 @@ fn worst_ratio(sum: f64, max_a: f64, min_a: f64, side: f64) -> f64 {
     ((s2 * max_a) / sum2).max(sum2 / (s2 * min_a))
 }
 
-/// Applies subtle 1px sibling separation (0.5px per side) while strictly keeping
-/// the rect inside the container bounds `[bx, bx + bw] x [by, by + bh]`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 fn inset_rect(

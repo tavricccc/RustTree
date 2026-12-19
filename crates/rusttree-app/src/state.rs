@@ -139,7 +139,7 @@ impl AppState {
             treemap_layout: TreemapLayout::default(),
             treemap_cache_root: None,
             treemap_cache_size: (0.0, 0.0),
-            treemap_height: 310.0,
+            treemap_height: 380.0,
 
             status_notice: None,
         }
@@ -147,10 +147,6 @@ impl AppState {
 
     pub fn is_scanning(&self) -> bool {
         matches!(self.scan_status, ScanStatus::Scanning { .. })
-    }
-
-    pub fn selected_volume(&self) -> Option<&VolumeInfo> {
-        self.volumes.iter().find(|v| v.path == self.selected_target)
     }
 
     pub fn start_scan(&mut self, path: PathBuf, waker: Waker) {

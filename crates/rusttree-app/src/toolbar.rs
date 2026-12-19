@@ -86,6 +86,16 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
                     {
                         state.cancel_scan();
                     }
+                } else if state.tree.is_some() {
+                    if ui
+                        .button(tr.rescan)
+                        .outline()
+                        .small()
+                        .icon(IconName::RotateCcw)
+                        .clicked()
+                    {
+                        trigger_scan = Some(PathBuf::from(&state.selected_target));
+                    }
                 } else if ui
                     .button(tr.scan)
                     .primary()
@@ -138,8 +148,12 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
                 }
             });
 
-        // Integrated 2px progress / capacity line at the bottom edge of the header.
-        show_header_edge_line(ui, state);
+        // Show thin 2px progress line ONLY while scanning; crisp 1px separator when idle.
+        if state.is_scanning() {
+            show_scan_progress_line(ui, state);
+        } else {
+            ui.separator();
+        }
     });
 
     if let Some(path) = trigger_scan {
@@ -148,19 +162,11 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
     }
 }
 
-fn show_header_edge_line(ui: &mut Ui<'_>, state: &AppState) {
-    let scan_phase_t = match &state.scan_status {
-        ScanStatus::Scanning { started_at, .. } => Some(started_at.elapsed().as_secs_f32()),
-        _ => None,
+fn show_scan_progress_line(ui: &mut Ui<'_>, state: &AppState) {
+    let elapsed = match &state.scan_status {
+        ScanStatus::Scanning { started_at, .. } => started_at.elapsed().as_secs_f32(),
+        _ => return,
     };
-    let is_error = matches!(state.scan_status, ScanStatus::Error(_));
-    let capacity_fraction = state.selected_volume().and_then(|vol| {
-        if vol.total_bytes > 0 {
-            Some((vol.used_bytes as f32 / vol.total_bytes as f32).clamp(0.0, 1.0))
-        } else {
-            None
-        }
-    });
 
     ui.canvas(Sizing::FILL, 2)
         .pointer_events_none()
@@ -168,33 +174,16 @@ fn show_header_edge_line(ui: &mut Ui<'_>, state: &AppState) {
             let (w, h) = p.size();
             let t = *p.theme();
             let track = t.border.alpha(0.45);
+            p.rect(Rect::new(0.0, 0.0, w, h), track);
 
-            if let Some(elapsed) = scan_phase_t {
-                p.rect(Rect::new(0.0, 0.0, w, h), track);
-                // Smooth indeterminate sliding bar.
-                let seg_w = (w * 0.28).clamp(64.0, 260.0);
-                let cycle = (elapsed * 0.65).fract();
-                let x = -seg_w + cycle * (w + seg_w);
-                let x0 = x.max(0.0);
-                let x1 = (x + seg_w).min(w);
-                if x1 > x0 {
-                    p.rect(Rect::new(x0, 0.0, x1 - x0, h), t.accent);
-                }
-            } else if is_error {
-                p.rect(Rect::new(0.0, 0.0, w, h), t.danger);
-            } else if let Some(frac) = capacity_fraction {
-                p.rect(Rect::new(0.0, 0.0, w, h), track);
-                let fill_w = (w * frac).max(2.0).min(w);
-                let bar_color = if frac > 0.90 {
-                    t.danger.alpha(0.85)
-                } else if frac > 0.75 {
-                    t.warning.alpha(0.85)
-                } else {
-                    t.accent.alpha(0.70)
-                };
-                p.rect(Rect::new(0.0, 0.0, fill_w, h), bar_color);
-            } else {
-                p.rect(Rect::new(0.0, h - 1.0, w, 1.0), track);
+            // Smooth indeterminate sliding bar.
+            let seg_w = (w * 0.28).clamp(64.0, 260.0);
+            let cycle = (elapsed * 0.65).fract();
+            let x = -seg_w + cycle * (w + seg_w);
+            let x0 = x.max(0.0);
+            let x1 = (x + seg_w).min(w);
+            if x1 > x0 {
+                p.rect(Rect::new(x0, 0.0, x1 - x0, h), t.accent);
             }
         });
 }

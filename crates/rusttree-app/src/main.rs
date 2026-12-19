@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod i18n;
 mod state;
 mod toolbar;
@@ -132,21 +134,38 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
                     && id.index() < tree.node_count()
                 {
                     let node = tree.node(id);
+                    let root_alloc = tree.node(tree.root).allocated_size.max(1) as f64;
+                    let pct = (node.allocated_size as f64 / root_alloc * 100.0).clamp(0.0, 100.0);
                     ui.text(tree.full_path(id))
                         .text_sm()
                         .muted()
-                        .truncate()
-                        .w_fill();
+                        .truncate();
+                    ui.text("·").text_sm().muted();
                     ui.text(format_bytes(node.allocated_size))
                         .text_sm()
                         .font_medium()
                         .tabular_nums(true);
+                    ui.text(format_args!("({pct:.1}%)"))
+                        .text_sm()
+                        .muted()
+                        .tabular_nums(true);
+                    ui.spacer();
                 } else {
+                    let root_node = tree.node(tree.root);
                     ui.text(tree.root_path.to_string_lossy())
                         .text_sm()
                         .muted()
-                        .truncate()
-                        .w_fill();
+                        .truncate();
+                    ui.text("·").text_sm().muted();
+                    ui.text(format_bytes(root_node.allocated_size))
+                        .text_sm()
+                        .font_medium()
+                        .tabular_nums(true);
+                    ui.text("(100.0%)")
+                        .text_sm()
+                        .muted()
+                        .tabular_nums(true);
+                    ui.spacer();
                 }
             } else {
                 ui.text(tr.status_idle).text_sm().muted().w_fill();

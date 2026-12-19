@@ -13,11 +13,13 @@ use crate::state::{AppState, AppTab, open_in_explorer, rgb_to_color};
 
 const ROW_HEIGHT: f32 = 30.0;
 const CONTENT_PX: f32 = 16.0;
-const COL_PCT_W: f32 = 100.0;
+const COL_PCT_W: f32 = 120.0;
 const COL_ALLOC_W: f32 = 96.0;
 const COL_SIZE_W: f32 = 96.0;
 const COL_FILES_W: f32 = 80.0;
 const COL_MOD_W: f32 = 96.0;
+const FOLDER_ICON_COLOR: Color = Color::hex(0x71717a);
+const FOLDER_BAR_COLOR: Color = Color::hex(0x2563eb);
 
 pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let theme = ui.theme();
@@ -28,6 +30,8 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let mut toggle_node: Option<NodeId> = None;
     let mut select_node: Option<NodeId> = None;
     let mut zoom_node: Option<NodeId> = None;
+    let mut zoom_up = false;
+    let mut zoom_reset = false;
     let mut open_explorer_path: Option<String> = None;
     let mut copy_path: Option<String> = None;
     let mut sort_clicked: Option<SortColumn> = None;
@@ -122,11 +126,10 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
 
                     ui.spacer();
 
-                    // Quiet inline scan summary.
+                    // Quiet inline scan summary (file count + elapsed time; GB is in root row & status bar).
                     let root = tree.node(tree.root);
                     let secs = tree.elapsed_ms as f64 / 1000.0;
-                    ui.text(lang.format_scanned_summary(
-                        &format_bytes(root.allocated_size),
+                    ui.text(lang.format_scanned_files_summary(
                         &format_count(u64::from(root.file_count)),
                         secs,
                     ))
@@ -134,25 +137,35 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                     .muted()
                     .tabular_nums(true);
 
+                    // Zoom controls when zoomed into a subfolder.
+                    let current_root = state.treemap_root.unwrap_or(tree.root);
+                    if current_root != tree.root {
+                        ui.vertical_separator();
+                        if ui
+                            .button(tr.treemap_up)
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .clicked()
+                        {
+                            zoom_up = true;
+                        }
+                        if ui
+                            .button(tr.treemap_reset)
+                            .ghost()
+                            .small()
+                            .icon(IconName::RotateCcw)
+                            .clicked()
+                        {
+                            zoom_reset = true;
+                        }
+                    }
+
                     // Subtle selection actions on the right.
                     if let Some(sel_id) = state.selected_node
                         && sel_id.index() < tree.node_count()
                     {
                         ui.vertical_separator();
-                        let sel_node = tree.node(sel_id);
-                        if sel_node.is_dir && state.treemap_root != Some(sel_id) {
-                            let btn = ui
-                                .button(tr.action_zoom)
-                                .ghost()
-                                .small()
-                                .icon(IconName::ZoomIn)
-                                .response();
-                            ui.tooltip(&btn, tr.action_zoom_tip);
-                            if btn.clicked() {
-                                zoom_node = Some(sel_id);
-                            }
-                        }
-
                         let exp_btn = ui
                             .button(tr.action_open)
                             .ghost()
@@ -247,6 +260,15 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     if let Some(id) = toggle_node {
         state.toggle_expand(id);
     }
+    if zoom_up {
+        state.zoom_treemap_up();
+    }
+    if zoom_reset && let Some(tree) = &state.tree {
+        let root = tree.root;
+        state.treemap_root = Some(root);
+        state.selected_node = Some(root);
+        state.invalidate_treemap();
+    }
     if let Some(id) = zoom_node {
         state.zoom_treemap(id);
     }
@@ -286,10 +308,8 @@ fn show_tree_table(
     let theme = ui.theme();
     let lang = state.lang;
     let tr = lang.tr();
-    let root_alloc = tree.node(tree.root).allocated_size.max(1);
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
-    let row_border = theme.border.alpha(0.35);
 
     // Clean column header row (no heavy grey slab).
     ui.row()
@@ -307,16 +327,18 @@ fn show_tree_table(
                 state.sort_order,
                 Sizing::FILL,
                 Align::Start,
+                true,
                 sort_clicked,
             );
             header_cell(
                 ui,
-                tr.col_pct,
+                tr.col_pct_parent,
                 SortColumn::AllocatedSize,
                 state.sort_col,
                 state.sort_order,
                 Sizing::Fixed(COL_PCT_W),
                 Align::End,
+                false,
                 sort_clicked,
             );
             header_cell(
@@ -327,6 +349,7 @@ fn show_tree_table(
                 state.sort_order,
                 Sizing::Fixed(COL_ALLOC_W),
                 Align::End,
+                true,
                 sort_clicked,
             );
             header_cell(
@@ -337,6 +360,7 @@ fn show_tree_table(
                 state.sort_order,
                 Sizing::Fixed(COL_SIZE_W),
                 Align::End,
+                true,
                 sort_clicked,
             );
             header_cell(
@@ -347,6 +371,7 @@ fn show_tree_table(
                 state.sort_order,
                 Sizing::Fixed(COL_FILES_W),
                 Align::End,
+                true,
                 sort_clicked,
             );
             header_cell(
@@ -357,21 +382,32 @@ fn show_tree_table(
                 state.sort_order,
                 Sizing::Fixed(COL_MOD_W),
                 Align::End,
+                true,
                 sort_clicked,
             );
         });
 
     hairline(ui, theme.border.alpha(0.55));
 
-    // Virtualized tree rows — clean flat background, subtle hairline bottom borders, no zebra stripes.
+    // Virtualized tree rows — clean flat background, no row dividers.
     let count = state.visible_rows.len();
     ui.list(count).row_height(ROW_HEIGHT).fill().show(|ui, idx| {
         let row = state.visible_rows[idx];
         let node = tree.node(row.node_id);
         let is_selected = state.selected_node == Some(row.node_id);
         let is_treemap_root = state.treemap_root == Some(row.node_id) && row.node_id != tree.root;
-        let pct = (node.allocated_size as f64 / root_alloc as f64).clamp(0.0, 1.0);
-        let dot_color = rgb_to_color(tree.color_for_node(row.node_id));
+        let pct = if row.node_id == tree.root || node.parent.is_none() {
+            1.0
+        } else {
+            let parent_alloc = tree.node(node.parent).allocated_size.max(1);
+            (node.allocated_size as f64 / parent_alloc as f64).clamp(0.0, 1.0)
+        };
+        let ext_color = rgb_to_color(tree.color_for_node(row.node_id));
+        let bar_color = if row.is_dir {
+            FOLDER_BAR_COLOR
+        } else {
+            ext_color
+        };
         let row_bg = if is_selected { sel_bg } else { theme.background };
         let anim_prog = state.row_anim_progress(row.node_id);
         let row_opacity = anim_prog.unwrap_or(1.0);
@@ -379,130 +415,123 @@ fn show_tree_table(
 
         let mut chevron_clicked = false;
         let (_, resp) = ui
-            .column()
+            .row()
             .w_fill()
             .h(ROW_HEIGHT)
+            .px(CONTENT_PX)
+            .gap(10)
             .bg(row_bg)
             .opacity(row_opacity)
             .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
             .children_with_response(|ui| {
-                ui.row()
-                    .w_fill()
-                    .h(ROW_HEIGHT - 1.0)
-                    .px(CONTENT_PX)
-                    .gap(10)
-                    .children(|ui| {
-                        // Indented name column.
-                        ui.row().w_fill().gap(6).children(|ui| {
-                            let indent = f32::from(row.depth) * 16.0 + anim_slide;
-                            if indent > 0.0 {
-                                ui.row().w(indent).h(1);
-                            }
+                // Indented name column.
+                ui.row().w_fill().gap(6).children(|ui| {
+                    let indent = f32::from(row.depth) * 16.0 + anim_slide;
+                    if indent > 0.0 {
+                        ui.row().w(indent).h(1);
+                    }
 
-                            if row.has_children {
-                                let is_visually_expanded =
-                                    row.is_expanded && !state.is_closing(row.node_id);
-                                let chev_t = ui.animate_with(
-                                    ("chev", row.node_id.0),
-                                    if is_visually_expanded { 1.0 } else { 0.0 },
-                                    Motion::new(0.16).ease_out(),
-                                );
-                                let chev_color = theme.muted_foreground;
-                                let (_, chev_resp) = ui
-                                    .row()
-                                    .w(18)
-                                    .h(20)
-                                    .justify_center()
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(theme.muted))
-                                    .children_with_response(|ui| {
-                                        ui.canvas(16, 16)
-                                            .pointer_events_none()
-                                            .paint(move |p| {
-                                                let angle = chev_t * std::f32::consts::FRAC_PI_2;
-                                                let (sin, cos) = angle.sin_cos();
-                                                let rot = |x: f32, y: f32| {
-                                                    (8.0 + x * cos - y * sin, 8.0 + x * sin + y * cos)
-                                                };
-                                                let p0 = rot(-2.0, -3.5);
-                                                let p1 = rot(2.0, 0.0);
-                                                let p2 = rot(-2.0, 3.5);
-                                                let mut path = Path::new();
-                                                path.move_to(p0.0, p0.1)
-                                                    .line_to(p1.0, p1.1)
-                                                    .line_to(p2.0, p2.1);
-                                                let style = StrokeStyle::new(1.5)
-                                                    .cap(LineCap::Round)
-                                                    .join(LineJoin::Round);
-                                                p.stroke_path(&path, style, chev_color);
-                                            });
+                    if row.has_children {
+                        let is_visually_expanded =
+                            row.is_expanded && !state.is_closing(row.node_id);
+                        let chev_t = ui.animate_with(
+                            ("chev", row.node_id.0),
+                            if is_visually_expanded { 1.0 } else { 0.0 },
+                            Motion::new(0.16).ease_out(),
+                        );
+                        let chev_color = theme.muted_foreground;
+                        let (_, chev_resp) = ui
+                            .row()
+                            .w(18)
+                            .h(20)
+                            .justify_center()
+                            .rounded_sm()
+                            .hover(|s| s.bg(theme.muted))
+                            .children_with_response(|ui| {
+                                ui.canvas(16, 16)
+                                    .pointer_events_none()
+                                    .paint(move |p| {
+                                        let angle = chev_t * std::f32::consts::FRAC_PI_2;
+                                        let (sin, cos) = angle.sin_cos();
+                                        let rot = |x: f32, y: f32| {
+                                            (8.0 + x * cos - y * sin, 8.0 + x * sin + y * cos)
+                                        };
+                                        let p0 = rot(-2.0, -3.5);
+                                        let p1 = rot(2.0, 0.0);
+                                        let p2 = rot(-2.0, 3.5);
+                                        let mut path = Path::new();
+                                        path.move_to(p0.0, p0.1)
+                                            .line_to(p1.0, p1.1)
+                                            .line_to(p2.0, p2.1);
+                                        let style = StrokeStyle::new(1.5)
+                                            .cap(LineCap::Round)
+                                            .join(LineJoin::Round);
+                                        p.stroke_path(&path, style, chev_color);
                                     });
-                                if chev_resp.hovered() {
-                                    ui.set_cursor(CursorIcon::Pointer);
-                                }
-                                if chev_resp.clicked() {
-                                    chevron_clicked = true;
-                                }
-                            } else {
-                                ui.row().w(18).h(1);
-                            }
+                            });
+                        if chev_resp.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if chev_resp.clicked() {
+                            chevron_clicked = true;
+                        }
+                    } else {
+                        ui.row().w(18).h(1);
+                    }
 
-                            color_dot(ui, dot_color);
+                    node_icon(ui, row.is_dir, ext_color);
 
-                            let name = display_node_name(tree, row.node_id, lang);
-                            let text = ui.text(name).text_sm().truncate().w_fill();
-                            if row.is_dir {
-                                text.font_medium();
-                            } else {
-                                text.text_color(theme.foreground.alpha(0.90));
-                            }
+                    let name = display_node_name(tree, row.node_id, lang);
+                    let text = ui.text(name).text_sm().truncate().w_fill();
+                    if row.is_dir {
+                        text.font_medium();
+                    } else {
+                        text.text_color(theme.foreground.alpha(0.90));
+                    }
 
-                            if is_treemap_root {
-                                ui.badge(tr.zoomed_badge).primary();
-                            }
-                        });
+                    if is_treemap_root {
+                        ui.badge(tr.zoomed_badge).primary();
+                    }
+                });
 
-                        // Proportional percentage pill bar + tabular value.
-                        pct_bar_cell(ui, pct as f32, dot_color, COL_PCT_W);
+                // Proportional percentage of parent pill bar + tabular value.
+                pct_bar_cell(ui, pct as f32, bar_color, COL_PCT_W);
 
-                        // Allocated size.
-                        ui.text(format_bytes(node.allocated_size))
-                            .text_sm()
-                            .tabular_nums(true)
-                            .text_align(Align::End)
-                            .w(COL_ALLOC_W);
+                // Allocated size.
+                ui.text(format_bytes(node.allocated_size))
+                    .text_sm()
+                    .tabular_nums(true)
+                    .text_align(Align::End)
+                    .w(COL_ALLOC_W);
 
-                        // Logical size.
-                        ui.text(format_bytes(node.logical_size))
-                            .text_sm()
-                            .muted()
-                            .tabular_nums(true)
-                            .text_align(Align::End)
-                            .w(COL_SIZE_W);
+                // Logical size.
+                ui.text(format_bytes(node.logical_size))
+                    .text_sm()
+                    .muted()
+                    .tabular_nums(true)
+                    .text_align(Align::End)
+                    .w(COL_SIZE_W);
 
-                        // File count.
-                        let files_text = if row.is_dir {
-                            format_count(u64::from(node.file_count))
-                        } else {
-                            "—".to_string()
-                        };
-                        ui.text(files_text)
-                            .text_sm()
-                            .muted()
-                            .tabular_nums(true)
-                            .text_align(Align::End)
-                            .w(COL_FILES_W);
+                // File count.
+                let files_text = if row.is_dir {
+                    format_count(u64::from(node.file_count))
+                } else {
+                    "—".to_string()
+                };
+                ui.text(files_text)
+                    .text_sm()
+                    .muted()
+                    .tabular_nums(true)
+                    .text_align(Align::End)
+                    .w(COL_FILES_W);
 
-                        // Modified timestamp.
-                        ui.text(format_timestamp(node.modified_ts))
-                            .text_sm()
-                            .muted()
-                            .tabular_nums(true)
-                            .text_align(Align::End)
-                            .w(COL_MOD_W);
-                    });
-
-                hairline(ui, row_border);
+                // Modified timestamp.
+                ui.text(format_timestamp(node.modified_ts))
+                    .text_sm()
+                    .muted()
+                    .tabular_nums(true)
+                    .text_align(Align::End)
+                    .w(COL_MOD_W);
             });
 
         if chevron_clicked {
@@ -567,7 +596,6 @@ fn show_extensions_sidebar(
     let total_alloc = tree.node(tree.root).allocated_size.max(1);
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
-    let row_border = theme.border.alpha(0.35);
 
     ui.column().fill().bg(theme.background).children(|ui| {
         // Compact 28px header aligned with the tree table header.
@@ -608,7 +636,7 @@ fn show_extensions_sidebar(
         }
 
         ui.list(stats.len())
-            .row_height(28.0)
+            .row_height(ROW_HEIGHT)
             .fill()
             .show(|ui, idx| {
                 let ext = &stats[idx];
@@ -619,47 +647,39 @@ fn show_extensions_sidebar(
                 let row_bg = if is_active { sel_bg } else { theme.background };
 
                 let (_, resp) = ui
-                    .column()
+                    .row()
                     .w_fill()
-                    .h(28)
+                    .h(ROW_HEIGHT)
+                    .px(12)
+                    .gap(8)
                     .bg(row_bg)
                     .hover(|s| if is_active { s } else { s.bg(hover_bg) })
                     .children_with_response(|ui| {
-                        ui.row()
-                            .w_fill()
-                            .h(27)
-                            .px(10)
-                            .gap(8)
-                            .children(|ui| {
-                                // Crisp 4px vertical vivid color bar.
-                                ui.canvas(4, 18)
-                                    .pointer_events_none()
-                                    .paint(move |p| {
-                                        p.rounded(Rect::new(0.0, 0.0, 4.0, 18.0), 2.0, color);
-                                    });
-
-                                let label = format_ext_label(&ext.ext, tr);
-                                ui.text(label)
-                                    .text_sm()
-                                    .font_medium()
-                                    .mono()
-                                    .truncate()
-                                    .w_fill();
-
-                                ui.text(format_args!("{pct:.1}%"))
-                                    .text_sm()
-                                    .muted()
-                                    .tabular_nums(true)
-                                    .text_align(Align::End)
-                                    .w(44);
-
-                                ui.text(format_bytes(ext.allocated_size))
-                                    .text_sm()
-                                    .tabular_nums(true)
-                                    .text_align(Align::End)
-                                    .w(68);
+                        // Clean 8x8 rounded 2px color swatch.
+                        ui.canvas(8, 8)
+                            .pointer_events_none()
+                            .paint(move |p| {
+                                p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
                             });
-                        hairline(ui, row_border);
+
+                        let label = format_ext_label(&ext.ext, tr);
+                        ui.text(label)
+                            .text_sm()
+                            .truncate()
+                            .w_fill();
+
+                        ui.text(format_args!("{pct:.1}%"))
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true)
+                            .text_align(Align::End)
+                            .w(44);
+
+                        ui.text(format_bytes(ext.allocated_size))
+                            .text_sm()
+                            .tabular_nums(true)
+                            .text_align(Align::End)
+                            .w(68);
                     });
 
                 if resp.hovered() {
@@ -686,7 +706,6 @@ fn show_file_types_view(
     let total_alloc = tree.node(tree.root).allocated_size.max(1);
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
-    let row_border = theme.border.alpha(0.35);
 
     ui.row()
         .w_fill()
@@ -744,65 +763,54 @@ fn show_file_types_view(
             let row_bg = if is_active { sel_bg } else { theme.background };
 
             let (_, resp) = ui
-                .column()
+                .row()
                 .w_fill()
                 .h(ROW_HEIGHT)
+                .px(CONTENT_PX)
+                .gap(12)
                 .bg(row_bg)
                 .hover(|s| if is_active { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .h(ROW_HEIGHT - 1.0)
-                        .px(CONTENT_PX)
-                        .gap(12)
-                        .children(|ui| {
-                            ui.row().w(140).gap(8).children(|ui| {
-                                color_dot(ui, color);
-                                let label = format_ext_label(&ext.ext, tr);
-                                ui.text(label).text_sm().font_medium().mono().truncate();
+                    ui.row().w(140).gap(8).children(|ui| {
+                        ui.canvas(8, 8)
+                            .pointer_events_none()
+                            .paint(move |p| {
+                                p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
                             });
+                        let label = format_ext_label(&ext.ext, tr);
+                        ui.text(label).text_sm().truncate();
+                    });
 
-                            ui.canvas(Sizing::FILL, 5)
-                                .pointer_events_none()
-                                .paint(|p| {
-                                    let (w, h) = p.size();
-                                    p.rounded(
-                                        Rect::new(0.0, 0.0, w, h),
-                                        2.5,
-                                        p.theme().muted,
-                                    );
-                                    let fw =
-                                        (w * pct as f32).max(if pct > 0.0 { 2.0 } else { 0.0 });
-                                    if fw > 0.0 {
-                                        p.rounded(
-                                            Rect::new(0.0, 0.0, fw.min(w), h),
-                                            2.5,
-                                            color,
-                                        );
-                                    }
-                                });
-
-                            ui.text(format_bytes(ext.allocated_size))
-                                .text_sm()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(100);
-
-                            ui.text(format_args!("{:.1}%", pct * 100.0))
-                                .text_sm()
-                                .muted()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(68);
-
-                            ui.text(format_count(ext.file_count))
-                                .text_sm()
-                                .muted()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(90);
+                    ui.canvas(Sizing::FILL, 6)
+                        .pointer_events_none()
+                        .paint(|p| {
+                            let (w, h) = p.size();
+                            p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, p.theme().muted);
+                            let fw = (w * pct as f32).max(if pct > 0.0 { 2.0 } else { 0.0 });
+                            if fw > 0.0 {
+                                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 3.0, color);
+                            }
                         });
-                    hairline(ui, row_border);
+
+                    ui.text(format_bytes(ext.allocated_size))
+                        .text_sm()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(100);
+
+                    ui.text(format_args!("{:.1}%", pct * 100.0))
+                        .text_sm()
+                        .muted()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(68);
+
+                    ui.text(format_count(ext.file_count))
+                        .text_sm()
+                        .muted()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(90);
                 });
 
             if resp.hovered() {
@@ -828,7 +836,6 @@ fn show_largest_view(
     let tr = state.lang.tr();
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
-    let row_border = theme.border.alpha(0.35);
 
     ui.row()
         .w_fill()
@@ -875,51 +882,45 @@ fn show_largest_view(
             let id = state.largest_cache[idx];
             let node = tree.node(id);
             let is_selected = state.selected_node == Some(id);
-            let dot_color = rgb_to_color(tree.color_for_node(id));
+            let ext_color = rgb_to_color(tree.color_for_node(id));
             let row_bg = if is_selected { sel_bg } else { theme.background };
 
             let (_, resp) = ui
-                .column()
+                .row()
                 .w_fill()
                 .h(ROW_HEIGHT)
+                .px(CONTENT_PX)
+                .gap(12)
                 .bg(row_bg)
                 .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .h(ROW_HEIGHT - 1.0)
-                        .px(CONTENT_PX)
-                        .gap(12)
-                        .children(|ui| {
-                            ui.text(idx + 1)
-                                .text_sm()
-                                .muted()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(36);
+                    ui.text(idx + 1)
+                        .text_sm()
+                        .muted()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(36);
 
-                            ui.row().w(240).gap(8).children(|ui| {
-                                color_dot(ui, dot_color);
-                                ui.text(tree.name(id))
-                                    .text_sm()
-                                    .font_medium()
-                                    .truncate()
-                                    .w_fill();
-                            });
+                    ui.row().w(240).gap(8).children(|ui| {
+                        node_icon(ui, node.is_dir, ext_color);
+                        ui.text(tree.name(id))
+                            .text_sm()
+                            .font_medium()
+                            .truncate()
+                            .w_fill();
+                    });
 
-                            ui.text(format_bytes(node.allocated_size))
-                                .text_sm()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(96);
+                    ui.text(format_bytes(node.allocated_size))
+                        .text_sm()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(96);
 
-                            ui.text(tree.full_path(id))
-                                .text_sm()
-                                .muted()
-                                .truncate()
-                                .w_fill();
-                        });
-                    hairline(ui, row_border);
+                    ui.text(tree.full_path(id))
+                        .text_sm()
+                        .muted()
+                        .truncate()
+                        .w_fill();
                 });
 
             if resp.clicked() || resp.secondary_clicked() {
@@ -961,7 +962,6 @@ fn show_search_view(
     let tr = lang.tr();
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
-    let row_border = theme.border.alpha(0.35);
 
     ui.row()
         .w_fill()
@@ -1004,47 +1004,41 @@ fn show_search_view(
             let id = state.search_results[idx];
             let node = tree.node(id);
             let is_selected = state.selected_node == Some(id);
-            let dot_color = rgb_to_color(tree.color_for_node(id));
+            let ext_color = rgb_to_color(tree.color_for_node(id));
             let row_bg = if is_selected { sel_bg } else { theme.background };
 
             let (_, resp) = ui
-                .column()
+                .row()
                 .w_fill()
                 .h(ROW_HEIGHT)
+                .px(CONTENT_PX)
+                .gap(12)
                 .bg(row_bg)
                 .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .h(ROW_HEIGHT - 1.0)
-                        .px(CONTENT_PX)
-                        .gap(12)
-                        .children(|ui| {
-                            ui.row().w(240).gap(8).children(|ui| {
-                                color_dot(ui, dot_color);
-                                let t = ui
-                                    .text(display_node_name(tree, id, lang))
-                                    .text_sm()
-                                    .truncate()
-                                    .w_fill();
-                                if node.is_dir {
-                                    t.font_medium();
-                                }
-                            });
+                    ui.row().w(240).gap(8).children(|ui| {
+                        node_icon(ui, node.is_dir, ext_color);
+                        let t = ui
+                            .text(display_node_name(tree, id, lang))
+                            .text_sm()
+                            .truncate()
+                            .w_fill();
+                        if node.is_dir {
+                            t.font_medium();
+                        }
+                    });
 
-                            ui.text(format_bytes(node.allocated_size))
-                                .text_sm()
-                                .tabular_nums(true)
-                                .text_align(Align::End)
-                                .w(96);
+                    ui.text(format_bytes(node.allocated_size))
+                        .text_sm()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(96);
 
-                            ui.text(tree.full_path(id))
-                                .text_sm()
-                                .muted()
-                                .truncate()
-                                .w_fill();
-                        });
-                    hairline(ui, row_border);
+                    ui.text(tree.full_path(id))
+                        .text_sm()
+                        .muted()
+                        .truncate()
+                        .w_fill();
                 });
 
             if resp.double_clicked() && node.is_dir {
@@ -1084,9 +1078,10 @@ fn header_cell(
     order: SortOrder,
     width: Sizing,
     align: Align,
+    show_arrow: bool,
     sort_clicked: &mut Option<SortColumn>,
 ) {
-    let active = active_col == col;
+    let active = show_arrow && active_col == col;
     let arrow = if active {
         match order {
             SortOrder::Asc => " ▴",
@@ -1135,20 +1130,24 @@ fn hairline(ui: &mut Ui<'_>, color: Color) {
     ui.row().w_fill().h(1).bg(color);
 }
 
-fn color_dot(ui: &mut Ui<'_>, color: Color) {
-    ui.canvas(7, 7).pointer_events_none().paint(|p| {
-        p.rounded(Rect::new(0.0, 0.0, 7.0, 7.0), 3.5, color);
-    });
+fn node_icon(ui: &mut Ui<'_>, is_dir: bool, ext_color: Color) {
+    if is_dir {
+        ui.icon(IconName::Folder)
+            .size(14)
+            .text_color(FOLDER_ICON_COLOR);
+    } else {
+        ui.icon(IconName::File).size(14).text_color(ext_color);
+    }
 }
 
 fn pct_bar_cell(ui: &mut Ui<'_>, pct: f32, color: Color, width: f32) {
     ui.row().w(width).gap(8).children(|ui| {
-        ui.canvas(44, 5).pointer_events_none().paint(|p| {
+        ui.canvas(64, 6).pointer_events_none().paint(|p| {
             let (w, h) = p.size();
-            p.rounded(Rect::new(0.0, 0.0, w, h), 2.5, p.theme().muted);
+            p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, p.theme().muted);
             let fw = (w * pct).max(if pct > 0.001 { 2.0 } else { 0.0 });
             if fw > 0.0 {
-                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 2.5, color);
+                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 3.0, color);
             }
         });
         ui.text(format_args!("{:.1}%", pct * 100.0))

@@ -108,10 +108,17 @@ impl Lang {
         }
     }
 
-    pub fn format_scanned_summary(self, bytes: &str, files: &str, secs: f64) -> String {
+    pub fn format_scanned_files_summary(self, files: &str, secs: f64) -> String {
         match self {
-            Lang::ZhTw => format!("已掃描 {bytes} · {files} 個檔案 · {secs:.2}s"),
-            Lang::En => format!("Scanned {bytes} · {files} files · {secs:.2}s"),
+            Lang::ZhTw => format!("{files} 個檔案 · {secs:.2}s"),
+            Lang::En => format!("{files} files · {secs:.2}s"),
+        }
+    }
+
+    pub fn format_other_items(self, count: u32) -> String {
+        match self {
+            Lang::ZhTw => format!("其他 {count} 項"),
+            Lang::En => format!("Other {count}"),
         }
     }
 
@@ -139,6 +146,7 @@ impl Lang {
 
 pub struct Strings {
     pub scan: &'static str,
+    pub rescan: &'static str,
     pub stop: &'static str,
     pub choose_folder: &'static str,
     pub select_folder_dialog: &'static str,
@@ -151,6 +159,7 @@ pub struct Strings {
 
     pub col_name: &'static str,
     pub col_pct: &'static str,
+    pub col_pct_parent: &'static str,
     pub col_allocated: &'static str,
     pub col_size: &'static str,
     pub col_files: &'static str,
@@ -159,8 +168,6 @@ pub struct Strings {
     pub col_share: &'static str,
     pub col_path: &'static str,
 
-    pub action_zoom: &'static str,
-    pub action_zoom_tip: &'static str,
     pub action_open: &'static str,
     pub action_open_tip: &'static str,
     pub action_copy: &'static str,
@@ -174,7 +181,6 @@ pub struct Strings {
     pub menu_open_explorer: &'static str,
     pub menu_copy_path: &'static str,
 
-    pub treemap_title: &'static str,
     pub treemap_up: &'static str,
     pub treemap_reset: &'static str,
     pub treemap_empty: &'static str,
@@ -201,6 +207,7 @@ pub struct Strings {
 
 const ZH_TW: Strings = Strings {
     scan: "掃描",
+    rescan: "重新掃描",
     stop: "停止",
     choose_folder: "選擇資料夾…",
     select_folder_dialog: "選擇要掃描的資料夾",
@@ -213,6 +220,7 @@ const ZH_TW: Strings = Strings {
 
     col_name: "名稱",
     col_pct: "佔比",
+    col_pct_parent: "占上層",
     col_allocated: "配置大小",
     col_size: "實際大小",
     col_files: "檔案數",
@@ -221,8 +229,6 @@ const ZH_TW: Strings = Strings {
     col_share: "空間佔比",
     col_path: "路徑",
 
-    action_zoom: "放大",
-    action_zoom_tip: "在空間分佈圖中放大檢視此資料夾",
     action_open: "開啟",
     action_open_tip: "在檔案總管中開啟",
     action_copy: "複製",
@@ -236,7 +242,6 @@ const ZH_TW: Strings = Strings {
     menu_open_explorer: "在檔案總管中開啟",
     menu_copy_path: "複製路徑",
 
-    treemap_title: "空間分佈圖",
     treemap_up: "上一層",
     treemap_reset: "重設",
     treemap_empty: "掃描完成後將顯示空間分佈圖",
@@ -263,6 +268,7 @@ const ZH_TW: Strings = Strings {
 
 const EN: Strings = Strings {
     scan: "Scan",
+    rescan: "Rescan",
     stop: "Stop",
     choose_folder: "Choose Folder…",
     select_folder_dialog: "Select folder to scan",
@@ -275,6 +281,7 @@ const EN: Strings = Strings {
 
     col_name: "Name",
     col_pct: "%",
+    col_pct_parent: "% Parent",
     col_allocated: "Allocated",
     col_size: "Size",
     col_files: "Files",
@@ -283,8 +290,6 @@ const EN: Strings = Strings {
     col_share: "Share",
     col_path: "Path",
 
-    action_zoom: "Zoom",
-    action_zoom_tip: "Zoom Treemap into selected folder",
     action_open: "Open",
     action_open_tip: "Reveal in File Explorer",
     action_copy: "Copy",
@@ -298,7 +303,6 @@ const EN: Strings = Strings {
     menu_open_explorer: "Open in Explorer",
     menu_copy_path: "Copy Path",
 
-    treemap_title: "Treemap",
     treemap_up: "Up",
     treemap_reset: "Reset",
     treemap_empty: "Treemap appears here after scanning",

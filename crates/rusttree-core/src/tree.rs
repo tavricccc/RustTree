@@ -363,6 +363,27 @@ impl DiskTree {
             .map(|e| e.color_rgb)
             .unwrap_or(DEFAULT_FILE_COLOR_RGB)
     }
+
+    /// Vivid color for Treemap tiles: files use their extension color, directories inherit
+    /// the color of their dominant (largest) descendant extension so folders never turn drab gray.
+    pub fn treemap_color_for_node(&self, id: NodeId) -> u32 {
+        if id.is_none() || id.index() >= self.nodes.len() {
+            return DEFAULT_FILE_COLOR_RGB;
+        }
+        let n = &self.nodes[id.index()];
+        self.ext_stats
+            .get(n.ext_id as usize)
+            .map(|e| e.color_rgb)
+            .unwrap_or(DEFAULT_FILE_COLOR_RGB)
+    }
+
+    /// Returns true if a file has `target_ext`, or a directory's dominant extension is `target_ext`.
+    pub fn node_matches_ext(&self, id: NodeId, target_ext: u16) -> bool {
+        if id.is_none() || id.index() >= self.nodes.len() {
+            return false;
+        }
+        self.nodes[id.index()].ext_id == target_ext
+    }
 }
 
 /// Builder for constructing a flat-arena `DiskTree` with packed names,
@@ -540,10 +561,12 @@ impl DiskTreeBuilder {
         }
 
         // 2. Accumulate extension stats for reachable files and perform bottom-up rollup.
+        // Also track each directory's dominant (largest-child) extension id for Treemap coloring.
         let num_exts = self.ext_names.len();
         let mut ext_alloc = vec![0u64; num_exts];
         let mut ext_logic = vec![0u64; num_exts];
         let mut ext_files = vec![0u64; num_exts];
+        let mut best_child_weight = vec![0u64; self.nodes.len()];
 
         for &id in order.iter().rev() {
             let node = self.nodes[id.index()];
@@ -557,7 +580,18 @@ impl DiskTreeBuilder {
             }
 
             if !node.parent.is_none() && id != root {
-                let p = &mut self.nodes[node.parent.index()];
+                let pidx = node.parent.index();
+                let child_weight = if node.allocated_size > 0 {
+                    node.allocated_size
+                } else {
+                    node.logical_size
+                };
+                if node.ext_id != DIR_EXT_ID && child_weight > best_child_weight[pidx] {
+                    best_child_weight[pidx] = child_weight;
+                    self.nodes[pidx].ext_id = node.ext_id;
+                }
+
+                let p = &mut self.nodes[pidx];
                 p.logical_size = p.logical_size.saturating_add(node.logical_size);
                 p.allocated_size = p.allocated_size.saturating_add(node.allocated_size);
                 if node.is_dir {
@@ -595,45 +629,40 @@ impl DiskTreeBuilder {
                 .then_with(|| a.1.ext.cmp(&b.1.ext))
         });
 
-/// High-distinction vivid palette assigned to the top extensions by size (no violet/lavender).
-const TOP_EXT_PALETTE: [u32; 16] = [
-    0x2563EB, // vivid royal blue
-    0xF97316, // vivid tangerine orange
-    0x16A34A, // vivid emerald green
-    0xEAB308, // vivid golden yellow
-    0xEF4444, // vivid crimson red
-    0x06B6D4, // vivid cyan
-    0x84CC16, // vivid lime green
-    0xF59E0B, // vivid amber
-    0x0EA5E9, // vivid sky blue
-    0xFB7185, // vivid coral rose
-    0x10B981, // vivid mint green
-    0xE11D48, // ruby red
-    0x14B8A6, // vivid teal
-    0xD97706, // rich copper orange
-    0x65A30D, // bright olive green
-    0x0284C7, // deep ocean blue
-];
+        /// 10-color high-distinction palette (dark ink #09090B has >= 5.2:1 contrast on every color).
+        const TOP_EXT_PALETTE: [u32; 10] = [
+            0x3B82F6, // blue
+            0xF97316, // orange
+            0x22C55E, // green
+            0xFACC15, // yellow
+            0xEF4444, // red
+            0x06B6D4, // cyan
+            0xA3E635, // lime
+            0xEC4899, // pink
+            0x14B8A6, // teal
+            0xD97706, // copper
+        ];
 
         let mut remap = vec![u16::MAX; num_exts];
         let mut ext_stats = Vec::with_capacity(indexed.len());
         for (new_idx, (old_idx, mut stat)) in indexed.into_iter().enumerate() {
-            if new_idx < TOP_EXT_PALETTE.len() {
-                stat.color_rgb = TOP_EXT_PALETTE[new_idx];
-            }
+            stat.color_rgb = if new_idx < TOP_EXT_PALETTE.len() {
+                TOP_EXT_PALETTE[new_idx]
+            } else {
+                let base = TOP_EXT_PALETTE[hash_ext(&stat.ext) % TOP_EXT_PALETTE.len()];
+                mix_rgb_with_white(base, 0.40)
+            };
             remap[old_idx] = new_idx as u16;
             ext_stats.push(stat);
         }
 
         for node in &mut self.nodes {
-            if !node.is_dir {
-                let old = node.ext_id as usize;
-                node.ext_id = if old < remap.len() {
-                    remap[old]
-                } else {
-                    u16::MAX
-                };
-            }
+            let old = node.ext_id as usize;
+            node.ext_id = if old < remap.len() {
+                remap[old]
+            } else {
+                u16::MAX
+            };
         }
 
         DiskTree {
@@ -647,6 +676,27 @@ const TOP_EXT_PALETTE: [u32; 16] = [
             ext_stats,
         }
     }
+}
+
+#[inline]
+fn hash_ext(s: &str) -> usize {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h as usize
+}
+
+#[inline]
+fn mix_rgb_with_white(rgb: u32, t: f32) -> u32 {
+    let r = ((rgb >> 16) & 0xff) as f32;
+    let g = ((rgb >> 8) & 0xff) as f32;
+    let b = (rgb & 0xff) as f32;
+    let nr = (r + (255.0 - r) * t).round().clamp(0.0, 255.0) as u32;
+    let ng = (g + (255.0 - g) * t).round().clamp(0.0, 255.0) as u32;
+    let nb = (b + (255.0 - b) * t).round().clamp(0.0, 255.0) as u32;
+    (nr << 16) | (ng << 8) | nb
 }
 
 #[inline]
