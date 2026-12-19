@@ -6,15 +6,16 @@ use crate::{DiskTree, NodeId};
 #[derive(Debug, Clone, Copy)]
 pub struct TreemapRect {
     pub node_id: NodeId,
+    /// First folder of a joined chain such as `Users / name`; equals `node_id` when not joined.
+    pub chain_head: NodeId,
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    pub color_rgb: u32,
     pub depth: u8,
     /// True when this directory rect has children laid out inside it below `header_h`.
     pub is_container: bool,
-    /// Reserved top header strip height (in px) for large container directories (`0.0` when compact).
+    /// Reserved top header strip height (in px) for container directories (`0.0` for tiles).
     pub header_h: f32,
     /// Non-zero when this tile aggregates tiny skipped items under `node_id` (the parent directory).
     pub other_count: u32,
@@ -25,17 +26,21 @@ pub struct TreemapLayout {
     pub rects: Vec<TreemapRect>,
 }
 
-const MAX_DEPTH: u8 = 8;
+// The map favors a few legible blocks over complete detail: zooming in reveals the rest.
+const MAX_DEPTH: u8 = 4;
 const MIN_RECT_DIM: f32 = 4.0;
-const MIN_SUBDIVIDE_W: f32 = 28.0;
-const MIN_SUBDIVIDE_H: f32 = 28.0;
-const MIN_HEADER_W: f32 = 110.0;
-const MIN_HEADER_H: f32 = 56.0;
-const CONTAINER_HEADER_H: f32 = 18.0;
-const CONTAINER_PAD: f32 = 2.0;
-const SIBLING_GAP: f32 = 1.0;
-/// Minimum item area in px^2 before tiny tail items are merged into an "Other N items" tile.
-const MIN_ITEM_AREA_PX2: f64 = 14.0;
+/// A folder is only opened when its name and several readable children fit.
+const MIN_SUBDIVIDE_W: f32 = 120.0;
+const MIN_SUBDIVIDE_H: f32 = 84.0;
+const CONTAINER_HEADER_H: f32 = 21.0;
+const CONTAINER_PAD: f32 = 4.0;
+const SIBLING_GAP: f32 = 2.0;
+/// Items smaller than this many px^2 are merged into one "Other N items" tile.
+const MIN_ITEM_AREA_PX2: f64 = 420.0;
+/// A folder that is mostly tiny items says more as one solid tile than as a big "Other" block.
+const MAX_OTHER_SHARE: f64 = 0.5;
+/// A subfolder holding at least this share of its parent is joined with it into one header.
+const CHAIN_SHARE: f64 = 0.98;
 
 #[derive(Debug, Clone, Copy)]
 struct ExpandJob {
@@ -93,16 +98,7 @@ impl TreemapLayout {
 
         // Lay out root's direct children first.
         layout_children_into(
-            tree,
-            root,
-            0.0,
-            0.0,
-            width,
-            height,
-            0,
-            max_rects,
-            &mut rects,
-            &mut heap,
+            tree, root, 0.0, 0.0, width, height, 0, max_rects, &mut rects, &mut heap,
         );
 
         // Best-first expansion by area: always expand the largest visible directory first
@@ -158,6 +154,28 @@ fn node_weight(tree: &DiskTree, id: NodeId) -> f64 {
     } else {
         n.logical_size as f64
     }
+}
+
+/// Follows folders that hold little besides one subfolder down to where content branches out.
+fn chain_tail(tree: &DiskTree, head: NodeId) -> NodeId {
+    let mut tail = head;
+    while tree.node(tail).is_dir {
+        let largest = tree
+            .children(tail)
+            .into_iter()
+            .max_by(|a, b| node_weight(tree, *a).total_cmp(&node_weight(tree, *b)));
+        match largest {
+            Some(child)
+                if tree.node(child).is_dir
+                    && node_weight(tree, child) >= node_weight(tree, tail) * CHAIN_SHARE
+                    && node_weight(tree, child) > 0.0 =>
+            {
+                tail = child;
+            }
+            _ => break,
+        }
+    }
+    tail
 }
 
 #[derive(Clone, Copy)]
@@ -239,11 +257,19 @@ fn layout_children_into(
     }
 
     if tail_count > 0 && tail_area > 0.0 {
-        items.push(LayoutItem {
-            node_id: parent,
-            area: tail_area,
-            other_count: tail_count,
-        });
+        // The map's root always opens; any other folder stays whole when little would be shown.
+        if depth > 0 && tail_area > total_area * MAX_OTHER_SHARE {
+            return;
+        }
+        let at = items.partition_point(|item| item.area >= tail_area);
+        items.insert(
+            at,
+            LayoutItem {
+                node_id: parent,
+                area: tail_area,
+                other_count: tail_count,
+            },
+        );
     }
 
     if items.is_empty() {
@@ -341,11 +367,11 @@ fn layout_children_into(
         if item.other_count > 0 {
             out.push(TreemapRect {
                 node_id: item.node_id,
+                chain_head: item.node_id,
                 x: cx,
                 y: cy,
                 w: cw,
                 h: ch,
-                color_rgb: 0x71717A,
                 depth,
                 is_container: false,
                 header_h: 0.0,
@@ -354,37 +380,39 @@ fn layout_children_into(
             continue;
         }
 
-        let node = tree.node(item.node_id);
-        let color_rgb = tree.treemap_color_for_node(item.node_id);
-
-        let can_subdivide = node.is_dir
+        let big_enough = cw >= MIN_SUBDIVIDE_W && ch >= MIN_SUBDIVIDE_H;
+        let tail = if big_enough {
+            chain_tail(tree, item.node_id)
+        } else {
+            item.node_id
+        };
+        let node = tree.node(tail);
+        let will_subdivide = big_enough
+            && node.is_dir
             && !node.first_child.is_none()
             && depth + 1 < MAX_DEPTH
-            && cw >= MIN_SUBDIVIDE_W
-            && ch >= MIN_SUBDIVIDE_H
             && out.len() + 1 < max_rects;
 
-        let show_header = can_subdivide && cw >= MIN_HEADER_W && ch >= MIN_HEADER_H;
-        let header_h = if show_header { CONTAINER_HEADER_H } else { 0.0 };
-        let pad = if show_header { CONTAINER_PAD } else { 0.0 };
-
-        let inner_x = cx + pad;
-        let inner_y = cy + header_h + if show_header { 1.0 } else { 0.0 };
-        let inner_w = cw - pad * 2.0;
-        let inner_h = ch - header_h - pad - if show_header { 1.0 } else { 0.0 };
-        let will_subdivide = can_subdivide && inner_w >= MIN_RECT_DIM && inner_h >= MIN_RECT_DIM;
+        let inner_x = cx + CONTAINER_PAD;
+        let inner_y = cy + CONTAINER_HEADER_H;
+        let inner_w = cw - CONTAINER_PAD * 2.0;
+        let inner_h = ch - CONTAINER_HEADER_H - CONTAINER_PAD;
 
         let rect_idx = out.len();
         out.push(TreemapRect {
-            node_id: item.node_id,
+            node_id: tail,
+            chain_head: item.node_id,
             x: cx,
             y: cy,
             w: cw,
             h: ch,
-            color_rgb,
             depth,
             is_container: will_subdivide,
-            header_h: if will_subdivide { header_h } else { 0.0 },
+            header_h: if will_subdivide {
+                CONTAINER_HEADER_H
+            } else {
+                0.0
+            },
             other_count: 0,
         });
 
@@ -392,7 +420,7 @@ fn layout_children_into(
             heap.push(ExpandJob {
                 area: inner_w * inner_h,
                 rect_idx,
-                node_id: item.node_id,
+                node_id: tail,
                 inner_x,
                 inner_y,
                 inner_w,

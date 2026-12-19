@@ -4,22 +4,40 @@ use cpui::{
     Align, Color, CursorIcon, FileDialog, IconName, LineCap, LineJoin, Motion, Path, Rect, Sizing,
     StrokeStyle, Ui,
 };
-use rusttree_core::{
-    NodeId, SortColumn, SortOrder, format_bytes, format_count, format_timestamp,
-};
+use rusttree_core::{NodeId, SortColumn, SortOrder, format_bytes, format_count, format_timestamp};
 
 use crate::i18n::Lang;
-use crate::state::{AppState, AppTab, open_in_explorer, rgb_to_color};
+use crate::palette;
+use crate::state::{AppState, AppTab, open_in_explorer};
 
 const ROW_HEIGHT: f32 = 30.0;
-const CONTENT_PX: f32 = 16.0;
+const CONTENT_PX: f32 = 10.0;
+/// Space between a card edge and its rows, so rounded row highlights never touch the border.
+const CARD_PX: f32 = 6.0;
 const COL_PCT_W: f32 = 120.0;
 const COL_ALLOC_W: f32 = 96.0;
 const COL_SIZE_W: f32 = 96.0;
 const COL_FILES_W: f32 = 80.0;
 const COL_MOD_W: f32 = 96.0;
-const FOLDER_ICON_COLOR: Color = Color::hex(0x71717a);
-const FOLDER_BAR_COLOR: Color = Color::hex(0x2563eb);
+
+/// Secondary columns of the tree table, dropped when they would squeeze the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OptionalColumns {
+    size: bool,
+    files: bool,
+    modified: bool,
+}
+
+impl OptionalColumns {
+    /// `width` is the space shared by the table and its margins.
+    fn for_width(width: f32) -> Self {
+        Self {
+            files: width >= 590.0,
+            modified: width >= 700.0,
+            size: width >= 800.0,
+        }
+    }
+}
 
 pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let theme = ui.theme();
@@ -40,46 +58,48 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let mut toggle_highlight_ext: Option<u16> = None;
     let mut clear_highlight_ext = false;
 
-    ui.column().fill().bg(theme.background).children(|ui| {
+    ui.column().fill().children(|ui| {
         // Empty / scanning state when no tree is loaded yet.
         if state.tree.is_none() {
-            if state.is_scanning() {
-                ui.column()
-                    .fill()
-                    .justify_center()
-                    .items_center()
-                    .gap(10)
-                    .children(|ui| {
-                        ui.spinner();
-                        ui.text(tr.scanning_title).font_medium();
-                        ui.text(tr.scanning_desc).text_sm().muted();
-                    });
-            } else {
-                ui.empty(tr.empty_title)
-                    .icon(IconName::HardDrive)
-                    .description(tr.empty_desc)
-                    .children(|ui| {
-                        if ui
-                            .button(lang.format_scan_target(&state.selected_target))
-                            .primary()
-                            .icon(IconName::Play)
-                            .clicked()
-                        {
-                            trigger_scan = Some(PathBuf::from(&state.selected_target));
-                        }
-                        if ui
-                            .button(tr.choose_folder)
-                            .outline()
-                            .icon(IconName::Folder)
-                            .clicked()
-                        {
-                            ui.show_file_dialog(
-                                "pick_folder",
-                                FileDialog::open_folder().title(tr.select_folder_dialog),
-                            );
-                        }
-                    });
-            }
+            card(ui, |ui| {
+                if state.is_scanning() {
+                    ui.column()
+                        .fill()
+                        .justify_center()
+                        .items_center()
+                        .gap(10)
+                        .children(|ui| {
+                            ui.spinner();
+                            ui.text(tr.scanning_title).font_medium();
+                            ui.text(tr.scanning_desc).text_sm().muted();
+                        });
+                } else {
+                    ui.empty(tr.empty_title)
+                        .icon(IconName::HardDrive)
+                        .description(tr.empty_desc)
+                        .children(|ui| {
+                            if ui
+                                .button(lang.format_scan_target(&state.selected_target))
+                                .primary()
+                                .icon(IconName::Play)
+                                .clicked()
+                            {
+                                trigger_scan = Some(PathBuf::from(&state.selected_target));
+                            }
+                            if ui
+                                .button(tr.choose_folder)
+                                .outline()
+                                .icon(IconName::Folder)
+                                .clicked()
+                            {
+                                ui.show_file_dialog(
+                                    "pick_folder",
+                                    FileDialog::open_folder().title(tr.select_folder_dialog),
+                                );
+                            }
+                        });
+                }
+            });
             return;
         }
 
@@ -90,7 +110,6 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                 .h(32)
                 .px(CONTENT_PX)
                 .gap(10)
-                .bg(theme.background)
                 .children(|ui| {
                     if state.is_searching() {
                         let count_str = format_count(state.search_results.len() as u64);
@@ -189,19 +208,19 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                         }
                     }
                 });
-
-            hairline(ui, theme.border.alpha(0.45));
         }
 
         if state.is_searching() {
-            show_search_view(
-                ui,
-                state,
-                &mut select_node,
-                &mut zoom_node,
-                &mut open_explorer_path,
-                &mut copy_path,
-            );
+            card(ui, |ui| {
+                show_search_view(
+                    ui,
+                    state,
+                    &mut select_node,
+                    &mut zoom_node,
+                    &mut open_explorer_path,
+                    &mut copy_path,
+                );
+            });
         } else {
             match state.active_tab {
                 AppTab::Tree => {
@@ -211,7 +230,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                         .min(200)
                         .min_rest(420)
                         .first(|ui| {
-                            ui.column().fill().children(|ui| {
+                            card(ui, |ui| {
                                 show_tree_table(
                                     ui,
                                     state,
@@ -225,23 +244,29 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                             });
                         })
                         .second(|ui| {
-                            show_extensions_sidebar(
-                                ui,
-                                state,
-                                &mut toggle_highlight_ext,
-                                &mut clear_highlight_ext,
-                            );
+                            card(ui, |ui| {
+                                show_extensions_sidebar(
+                                    ui,
+                                    state,
+                                    &mut toggle_highlight_ext,
+                                    &mut clear_highlight_ext,
+                                );
+                            });
                         });
                     state.ext_panel_width = ext_w;
                 }
-                AppTab::FileTypes => show_file_types_view(ui, state, &mut toggle_highlight_ext),
-                AppTab::Largest => show_largest_view(
-                    ui,
-                    state,
-                    &mut select_node,
-                    &mut open_explorer_path,
-                    &mut copy_path,
-                ),
+                AppTab::FileTypes => card(ui, |ui| {
+                    show_file_types_view(ui, state, &mut toggle_highlight_ext);
+                }),
+                AppTab::Largest => card(ui, |ui| {
+                    show_largest_view(
+                        ui,
+                        state,
+                        &mut select_node,
+                        &mut open_explorer_path,
+                        &mut copy_path,
+                    );
+                }),
             }
         }
     });
@@ -306,6 +331,7 @@ fn show_tree_table(
         return;
     };
     let theme = ui.theme();
+    let cols = OptionalColumns::for_width(ui.window_size().0 - state.ext_panel_width);
     let lang = state.lang;
     let tr = lang.tr();
     let sel_bg = selection_tint(&theme);
@@ -352,105 +378,112 @@ fn show_tree_table(
                 true,
                 sort_clicked,
             );
-            header_cell(
-                ui,
-                tr.col_size,
-                SortColumn::LogicalSize,
-                state.sort_col,
-                state.sort_order,
-                Sizing::Fixed(COL_SIZE_W),
-                Align::End,
-                true,
-                sort_clicked,
-            );
-            header_cell(
-                ui,
-                tr.col_files,
-                SortColumn::FileCount,
-                state.sort_col,
-                state.sort_order,
-                Sizing::Fixed(COL_FILES_W),
-                Align::End,
-                true,
-                sort_clicked,
-            );
-            header_cell(
-                ui,
-                tr.col_modified,
-                SortColumn::Modified,
-                state.sort_col,
-                state.sort_order,
-                Sizing::Fixed(COL_MOD_W),
-                Align::End,
-                true,
-                sort_clicked,
-            );
+            if cols.size {
+                header_cell(
+                    ui,
+                    tr.col_size,
+                    SortColumn::LogicalSize,
+                    state.sort_col,
+                    state.sort_order,
+                    Sizing::Fixed(COL_SIZE_W),
+                    Align::End,
+                    true,
+                    sort_clicked,
+                );
+            }
+            if cols.files {
+                header_cell(
+                    ui,
+                    tr.col_files,
+                    SortColumn::FileCount,
+                    state.sort_col,
+                    state.sort_order,
+                    Sizing::Fixed(COL_FILES_W),
+                    Align::End,
+                    true,
+                    sort_clicked,
+                );
+            }
+            if cols.modified {
+                header_cell(
+                    ui,
+                    tr.col_modified,
+                    SortColumn::Modified,
+                    state.sort_col,
+                    state.sort_order,
+                    Sizing::Fixed(COL_MOD_W),
+                    Align::End,
+                    true,
+                    sort_clicked,
+                );
+            }
         });
 
     hairline(ui, theme.border.alpha(0.55));
 
     // Virtualized tree rows — clean flat background, no row dividers.
     let count = state.visible_rows.len();
-    ui.list(count).row_height(ROW_HEIGHT).fill().show(|ui, idx| {
-        let row = state.visible_rows[idx];
-        let node = tree.node(row.node_id);
-        let is_selected = state.selected_node == Some(row.node_id);
-        let is_treemap_root = state.treemap_root == Some(row.node_id) && row.node_id != tree.root;
-        let pct = if row.node_id == tree.root || node.parent.is_none() {
-            1.0
-        } else {
-            let parent_alloc = tree.node(node.parent).allocated_size.max(1);
-            (node.allocated_size as f64 / parent_alloc as f64).clamp(0.0, 1.0)
-        };
-        let ext_color = rgb_to_color(tree.color_for_node(row.node_id));
-        let bar_color = if row.is_dir {
-            FOLDER_BAR_COLOR
-        } else {
-            ext_color
-        };
-        let row_bg = if is_selected { sel_bg } else { theme.background };
-        let anim_prog = state.row_anim_progress(row.node_id);
-        let row_opacity = anim_prog.unwrap_or(1.0);
-        let anim_slide = anim_prog.map_or(0.0, |p| (1.0 - p) * 8.0);
+    ui.list(count)
+        .row_height(ROW_HEIGHT)
+        .fill()
+        .show(|ui, idx| {
+            let row = state.visible_rows[idx];
+            let node = tree.node(row.node_id);
+            let is_selected = state.selected_node == Some(row.node_id);
+            let is_treemap_root =
+                state.treemap_root == Some(row.node_id) && row.node_id != tree.root;
+            let pct = if row.node_id == tree.root || node.parent.is_none() {
+                1.0
+            } else {
+                let parent_alloc = tree.node(node.parent).allocated_size.max(1);
+                (node.allocated_size as f64 / parent_alloc as f64).clamp(0.0, 1.0)
+            };
+            let row_bg = if is_selected {
+                sel_bg
+            } else {
+                theme.background
+            };
+            let anim_prog = state.row_anim_progress(row.node_id);
+            let row_opacity = anim_prog.unwrap_or(1.0);
+            let anim_slide = anim_prog.map_or(0.0, |p| (1.0 - p) * 8.0);
 
-        let mut chevron_clicked = false;
-        let (_, resp) = ui
-            .row()
-            .w_fill()
-            .h(ROW_HEIGHT)
-            .px(CONTENT_PX)
-            .gap(10)
-            .bg(row_bg)
-            .opacity(row_opacity)
-            .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
-            .children_with_response(|ui| {
-                // Indented name column.
-                ui.row().w_fill().gap(6).children(|ui| {
-                    let indent = f32::from(row.depth) * 16.0 + anim_slide;
-                    if indent > 0.0 {
-                        ui.row().w(indent).h(1);
-                    }
+            let mut chevron_clicked = false;
+            let (_, resp) = ui
+                .row()
+                .w_fill()
+                .h(ROW_HEIGHT)
+                .px(CONTENT_PX)
+                .gap(10)
+                .rounded_md()
+                .bg(row_bg)
+                .opacity(row_opacity)
+                .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
+                .children_with_response(|ui| {
+                    // Indented name column.
+                    ui.row().w_fill().gap(6).children(|ui| {
+                        let indent = f32::from(row.depth) * 16.0 + anim_slide;
+                        if indent > 0.0 {
+                            ui.row().w(indent).h(1);
+                        }
 
-                    if row.has_children {
-                        let is_visually_expanded =
-                            row.is_expanded && !state.is_closing(row.node_id);
-                        let chev_t = ui.animate_with(
-                            ("chev", row.node_id.0),
-                            if is_visually_expanded { 1.0 } else { 0.0 },
-                            Motion::new(0.16).ease_out(),
-                        );
-                        let chev_color = theme.muted_foreground;
-                        let (_, chev_resp) = ui
-                            .row()
-                            .w(18)
-                            .h(20)
-                            .justify_center()
-                            .rounded_sm()
-                            .hover(|s| s.bg(theme.muted))
-                            .children_with_response(|ui| {
-                                ui.canvas(16, 16)
-                                    .pointer_events_none()
-                                    .paint(move |p| {
+                        if row.has_children {
+                            let is_visually_expanded =
+                                row.is_expanded && !state.is_closing(row.node_id);
+                            let chev_t = ui.animate_with(
+                                ("chev", row.node_id.0),
+                                if is_visually_expanded { 1.0 } else { 0.0 },
+                                Motion::new(0.16).ease_out(),
+                            );
+                            let chev_color = theme.muted_foreground;
+                            let (_, chev_resp) = ui
+                                .row()
+                                .w(18)
+                                .h(20)
+                                .justify_center()
+                                .rounded_sm()
+                                .hover(|s| s.bg(theme.muted))
+                                .children_with_response(|ui| {
+                                    ui.canvas(16, 16).pointer_events_none().paint(move |p| {
                                         let angle = chev_t * std::f32::consts::FRAC_PI_2;
                                         let (sin, cos) = angle.sin_cos();
                                         let rot = |x: f32, y: f32| {
@@ -468,117 +501,123 @@ fn show_tree_table(
                                             .join(LineJoin::Round);
                                         p.stroke_path(&path, style, chev_color);
                                     });
-                            });
-                        if chev_resp.hovered() {
-                            ui.set_cursor(CursorIcon::Pointer);
+                                });
+                            if chev_resp.hovered() {
+                                ui.set_cursor(CursorIcon::Pointer);
+                            }
+                            if chev_resp.clicked() {
+                                chevron_clicked = true;
+                            }
+                        } else {
+                            ui.row().w(18).h(1);
                         }
-                        if chev_resp.clicked() {
-                            chevron_clicked = true;
+
+                        node_icon(ui, row.is_dir);
+
+                        let name = display_node_name(tree, row.node_id, lang);
+                        let text = ui.text(name).text_sm().truncate().w_fill();
+                        if row.is_dir {
+                            text.font_medium();
+                        } else {
+                            text.text_color(theme.foreground.alpha(0.90));
                         }
-                    } else {
-                        ui.row().w(18).h(1);
+
+                        if is_treemap_root {
+                            ui.badge(tr.zoomed_badge).primary();
+                        }
+                    });
+
+                    // Proportional percentage of parent pill bar + tabular value.
+                    pct_bar_cell(ui, pct as f32, COL_PCT_W);
+
+                    // Allocated size.
+                    ui.text(format_bytes(node.allocated_size))
+                        .text_sm()
+                        .tabular_nums(true)
+                        .text_align(Align::End)
+                        .w(COL_ALLOC_W);
+
+                    // Logical size.
+                    if cols.size {
+                        ui.text(format_bytes(node.logical_size))
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true)
+                            .text_align(Align::End)
+                            .w(COL_SIZE_W);
                     }
 
-                    node_icon(ui, row.is_dir, ext_color);
-
-                    let name = display_node_name(tree, row.node_id, lang);
-                    let text = ui.text(name).text_sm().truncate().w_fill();
-                    if row.is_dir {
-                        text.font_medium();
-                    } else {
-                        text.text_color(theme.foreground.alpha(0.90));
+                    // File count.
+                    if cols.files {
+                        let files_text = if row.is_dir {
+                            format_count(u64::from(node.file_count))
+                        } else {
+                            "—".to_string()
+                        };
+                        ui.text(files_text)
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true)
+                            .text_align(Align::End)
+                            .w(COL_FILES_W);
                     }
 
-                    if is_treemap_root {
-                        ui.badge(tr.zoomed_badge).primary();
+                    // Modified timestamp.
+                    if cols.modified {
+                        ui.text(format_timestamp(node.modified_ts))
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true)
+                            .text_align(Align::End)
+                            .w(COL_MOD_W);
                     }
                 });
 
-                // Proportional percentage of parent pill bar + tabular value.
-                pct_bar_cell(ui, pct as f32, bar_color, COL_PCT_W);
-
-                // Allocated size.
-                ui.text(format_bytes(node.allocated_size))
-                    .text_sm()
-                    .tabular_nums(true)
-                    .text_align(Align::End)
-                    .w(COL_ALLOC_W);
-
-                // Logical size.
-                ui.text(format_bytes(node.logical_size))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true)
-                    .text_align(Align::End)
-                    .w(COL_SIZE_W);
-
-                // File count.
-                let files_text = if row.is_dir {
-                    format_count(u64::from(node.file_count))
-                } else {
-                    "—".to_string()
-                };
-                ui.text(files_text)
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true)
-                    .text_align(Align::End)
-                    .w(COL_FILES_W);
-
-                // Modified timestamp.
-                ui.text(format_timestamp(node.modified_ts))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true)
-                    .text_align(Align::End)
-                    .w(COL_MOD_W);
-            });
-
-        if chevron_clicked {
-            *toggle_node = Some(row.node_id);
-            *select_node = Some(row.node_id);
-        } else if resp.double_clicked() {
-            *select_node = Some(row.node_id);
-            if row.has_children {
+            if chevron_clicked {
                 *toggle_node = Some(row.node_id);
-            } else if row.is_dir {
-                *zoom_node = Some(row.node_id);
-            }
-        } else if resp.clicked() || resp.secondary_clicked() {
-            *select_node = Some(row.node_id);
-        }
-
-        // Right-click context menu.
-        ui.context_menu(&resp).children(|ui| {
-            if row.is_dir && ui.menu_item(tr.menu_zoom).icon(IconName::ZoomIn).clicked() {
-                *zoom_node = Some(row.node_id);
-            }
-            if row.has_children {
-                let label = if row.is_expanded {
-                    tr.menu_collapse
-                } else {
-                    tr.menu_expand
-                };
-                if ui.menu_item(label).clicked() {
+                *select_node = Some(row.node_id);
+            } else if resp.double_clicked() {
+                *select_node = Some(row.node_id);
+                if row.has_children {
                     *toggle_node = Some(row.node_id);
+                } else if row.is_dir {
+                    *zoom_node = Some(row.node_id);
                 }
+            } else if resp.clicked() || resp.secondary_clicked() {
+                *select_node = Some(row.node_id);
             }
-            if ui
-                .menu_item(tr.menu_open_explorer)
-                .icon(IconName::ExternalLink)
-                .clicked()
-            {
-                *open_explorer_path = Some(tree.full_path(row.node_id));
-            }
-            if ui
-                .menu_item(tr.menu_copy_path)
-                .icon(IconName::Copy)
-                .clicked()
-            {
-                *copy_path = Some(tree.full_path(row.node_id));
-            }
+
+            // Right-click context menu.
+            ui.context_menu(&resp).children(|ui| {
+                if row.is_dir && ui.menu_item(tr.menu_zoom).icon(IconName::ZoomIn).clicked() {
+                    *zoom_node = Some(row.node_id);
+                }
+                if row.has_children {
+                    let label = if row.is_expanded {
+                        tr.menu_collapse
+                    } else {
+                        tr.menu_expand
+                    };
+                    if ui.menu_item(label).clicked() {
+                        *toggle_node = Some(row.node_id);
+                    }
+                }
+                if ui
+                    .menu_item(tr.menu_open_explorer)
+                    .icon(IconName::ExternalLink)
+                    .clicked()
+                {
+                    *open_explorer_path = Some(tree.full_path(row.node_id));
+                }
+                if ui
+                    .menu_item(tr.menu_copy_path)
+                    .icon(IconName::Copy)
+                    .clicked()
+                {
+                    *copy_path = Some(tree.full_path(row.node_id));
+                }
+            });
         });
-    });
 }
 
 fn show_extensions_sidebar(
@@ -597,12 +636,12 @@ fn show_extensions_sidebar(
     let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
 
-    ui.column().fill().bg(theme.background).children(|ui| {
+    ui.column().fill().children(|ui| {
         // Compact 28px header aligned with the tree table header.
         ui.row()
             .w_fill()
             .h(28)
-            .px(12)
+            .px(CONTENT_PX)
             .gap(8)
             .bg(theme.background)
             .children(|ui| {
@@ -612,11 +651,7 @@ fn show_extensions_sidebar(
                     .muted();
                 ui.spacer();
                 if state.highlighted_ext.is_some()
-                    && ui
-                        .button(tr.action_clear)
-                        .ghost()
-                        .small()
-                        .clicked()
+                    && ui.button(tr.action_clear).ghost().small().clicked()
                 {
                     *clear_highlight_ext = true;
                 }
@@ -642,7 +677,7 @@ fn show_extensions_sidebar(
                 let ext = &stats[idx];
                 let ext_id = idx as u16;
                 let is_active = state.highlighted_ext == Some(ext_id);
-                let color = rgb_to_color(ext.color_rgb);
+                let color = palette::category_mark(&theme, ext.category);
                 let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0) * 100.0;
                 let row_bg = if is_active { sel_bg } else { theme.background };
 
@@ -650,23 +685,19 @@ fn show_extensions_sidebar(
                     .row()
                     .w_fill()
                     .h(ROW_HEIGHT)
-                    .px(12)
+                    .px(CONTENT_PX)
                     .gap(8)
+                    .rounded_md()
                     .bg(row_bg)
                     .hover(|s| if is_active { s } else { s.bg(hover_bg) })
                     .children_with_response(|ui| {
                         // Clean 8x8 rounded 2px color swatch.
-                        ui.canvas(8, 8)
-                            .pointer_events_none()
-                            .paint(move |p| {
-                                p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
-                            });
+                        ui.canvas(8, 8).pointer_events_none().paint(move |p| {
+                            p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
+                        });
 
                         let label = format_ext_label(&ext.ext, tr);
-                        ui.text(label)
-                            .text_sm()
-                            .truncate()
-                            .w_fill();
+                        ui.text(label).text_sm().truncate().w_fill();
 
                         ui.text(format_args!("{pct:.1}%"))
                             .text_sm()
@@ -692,11 +723,7 @@ fn show_extensions_sidebar(
     });
 }
 
-fn show_file_types_view(
-    ui: &mut Ui<'_>,
-    state: &AppState,
-    toggle_highlight_ext: &mut Option<u16>,
-) {
+fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState, toggle_highlight_ext: &mut Option<u16>) {
     let Some(tree) = &state.tree else {
         return;
     };
@@ -758,7 +785,7 @@ fn show_file_types_view(
             let ext = &stats[idx];
             let ext_id = idx as u16;
             let is_active = state.highlighted_ext == Some(ext_id);
-            let color = rgb_to_color(ext.color_rgb);
+            let color = palette::category_mark(&theme, ext.category);
             let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0);
             let row_bg = if is_active { sel_bg } else { theme.background };
 
@@ -768,29 +795,26 @@ fn show_file_types_view(
                 .h(ROW_HEIGHT)
                 .px(CONTENT_PX)
                 .gap(12)
+                .rounded_md()
                 .bg(row_bg)
                 .hover(|s| if is_active { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
                     ui.row().w(140).gap(8).children(|ui| {
-                        ui.canvas(8, 8)
-                            .pointer_events_none()
-                            .paint(move |p| {
-                                p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
-                            });
+                        ui.canvas(8, 8).pointer_events_none().paint(move |p| {
+                            p.rounded(Rect::new(0.0, 0.0, 8.0, 8.0), 2.0, color);
+                        });
                         let label = format_ext_label(&ext.ext, tr);
                         ui.text(label).text_sm().truncate();
                     });
 
-                    ui.canvas(Sizing::FILL, 6)
-                        .pointer_events_none()
-                        .paint(|p| {
-                            let (w, h) = p.size();
-                            p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, p.theme().muted);
-                            let fw = (w * pct as f32).max(if pct > 0.0 { 2.0 } else { 0.0 });
-                            if fw > 0.0 {
-                                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 3.0, color);
-                            }
-                        });
+                    ui.canvas(Sizing::FILL, 6).pointer_events_none().paint(|p| {
+                        let (w, h) = p.size();
+                        p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, p.theme().muted);
+                        let fw = (w * pct as f32).max(if pct > 0.0 { 2.0 } else { 0.0 });
+                        if fw > 0.0 {
+                            p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 3.0, color);
+                        }
+                    });
 
                     ui.text(format_bytes(ext.allocated_size))
                         .text_sm()
@@ -850,11 +874,7 @@ fn show_largest_view(
                 .muted()
                 .text_align(Align::End)
                 .w(36);
-            ui.text(tr.col_name)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .w(240);
+            ui.text(tr.col_name).text_sm().font_medium().muted().w(240);
             ui.text(tr.col_allocated)
                 .text_sm()
                 .font_medium()
@@ -882,8 +902,11 @@ fn show_largest_view(
             let id = state.largest_cache[idx];
             let node = tree.node(id);
             let is_selected = state.selected_node == Some(id);
-            let ext_color = rgb_to_color(tree.color_for_node(id));
-            let row_bg = if is_selected { sel_bg } else { theme.background };
+            let row_bg = if is_selected {
+                sel_bg
+            } else {
+                theme.background
+            };
 
             let (_, resp) = ui
                 .row()
@@ -891,6 +914,7 @@ fn show_largest_view(
                 .h(ROW_HEIGHT)
                 .px(CONTENT_PX)
                 .gap(12)
+                .rounded_md()
                 .bg(row_bg)
                 .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
@@ -902,7 +926,7 @@ fn show_largest_view(
                         .w(36);
 
                     ui.row().w(240).gap(8).children(|ui| {
-                        node_icon(ui, node.is_dir, ext_color);
+                        node_icon(ui, node.is_dir);
                         ui.text(tree.name(id))
                             .text_sm()
                             .font_medium()
@@ -970,11 +994,7 @@ fn show_search_view(
         .gap(12)
         .bg(theme.background)
         .children(|ui| {
-            ui.text(tr.col_name)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .w(240);
+            ui.text(tr.col_name).text_sm().font_medium().muted().w(240);
             ui.text(tr.col_allocated)
                 .text_sm()
                 .font_medium()
@@ -1004,8 +1024,11 @@ fn show_search_view(
             let id = state.search_results[idx];
             let node = tree.node(id);
             let is_selected = state.selected_node == Some(id);
-            let ext_color = rgb_to_color(tree.color_for_node(id));
-            let row_bg = if is_selected { sel_bg } else { theme.background };
+            let row_bg = if is_selected {
+                sel_bg
+            } else {
+                theme.background
+            };
 
             let (_, resp) = ui
                 .row()
@@ -1013,11 +1036,12 @@ fn show_search_view(
                 .h(ROW_HEIGHT)
                 .px(CONTENT_PX)
                 .gap(12)
+                .rounded_md()
                 .bg(row_bg)
                 .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
                 .children_with_response(|ui| {
                     ui.row().w(240).gap(8).children(|ui| {
-                        node_icon(ui, node.is_dir, ext_color);
+                        node_icon(ui, node.is_dir);
                         let t = ui
                             .text(display_node_name(tree, id, lang))
                             .text_sm()
@@ -1093,23 +1117,19 @@ fn header_cell(
     let text = format!("{label}{arrow}");
     let theme = ui.theme();
 
-    let (_, resp) = ui
-        .row()
-        .w(width)
-        .h(24)
-        .children_with_response(|ui| {
-            let t = ui
-                .text(&text)
-                .text_sm()
-                .font_medium()
-                .text_align(align)
-                .w_fill();
-            if active {
-                t.text_color(theme.foreground);
-            } else {
-                t.muted();
-            }
-        });
+    let (_, resp) = ui.row().w(width).h(24).children_with_response(|ui| {
+        let t = ui
+            .text(&text)
+            .text_sm()
+            .font_medium()
+            .text_align(align)
+            .w_fill();
+        if active {
+            t.text_color(theme.foreground);
+        } else {
+            t.muted();
+        }
+    });
     if resp.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
     }
@@ -1130,24 +1150,39 @@ fn hairline(ui: &mut Ui<'_>, color: Color) {
     ui.row().w_fill().h(1).bg(color);
 }
 
-fn node_icon(ui: &mut Ui<'_>, is_dir: bool, ext_color: Color) {
-    if is_dir {
-        ui.icon(IconName::Folder)
-            .size(14)
-            .text_color(FOLDER_ICON_COLOR);
+fn node_icon(ui: &mut Ui<'_>, is_dir: bool) {
+    let icon = if is_dir {
+        IconName::Folder
     } else {
-        ui.icon(IconName::File).size(14).text_color(ext_color);
-    }
+        IconName::File
+    };
+    let color = ui.theme().muted_foreground;
+    ui.icon(icon).size(14).text_color(color);
 }
 
-fn pct_bar_cell(ui: &mut Ui<'_>, pct: f32, color: Color, width: f32) {
+/// Rounded surface that groups one region of the window.
+pub fn card(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>)) {
+    let theme = ui.theme();
+    ui.column()
+        .fill()
+        .px(CARD_PX)
+        .py(4)
+        .bg(theme.background)
+        .rounded_lg()
+        .border(1, theme.border)
+        .overflow_hidden()
+        .children(content);
+}
+
+fn pct_bar_cell(ui: &mut Ui<'_>, pct: f32, width: f32) {
     ui.row().w(width).gap(8).children(|ui| {
-        ui.canvas(64, 6).pointer_events_none().paint(|p| {
+        ui.canvas(64, 4).pointer_events_none().paint(|p| {
             let (w, h) = p.size();
-            p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, p.theme().muted);
+            let t = *p.theme();
+            p.rounded(Rect::new(0.0, 0.0, w, h), 2.0, t.muted);
             let fw = (w * pct).max(if pct > 0.001 { 2.0 } else { 0.0 });
             if fw > 0.0 {
-                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 3.0, color);
+                p.rounded(Rect::new(0.0, 0.0, fw.min(w), h), 2.0, t.accent.alpha(0.75));
             }
         });
         ui.text(format_args!("{:.1}%", pct * 100.0))

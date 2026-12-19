@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cpui::{Appearance, Color, Easing, Waker};
+use cpui::{Appearance, Easing, Waker};
 use rusttree_core::{
     DiskTree, NodeId, ScanError, ScanOptions, ScanProgress, SortColumn, SortOrder, TreemapLayout,
     VolumeInfo,
@@ -95,16 +95,13 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         let volumes = rusttree_core::list_volumes();
-        let selected_target = volumes
-            .first()
-            .map(|v| v.path.clone())
-            .unwrap_or_else(|| {
-                if cfg!(windows) {
-                    "C:\\".to_string()
-                } else {
-                    "/".to_string()
-                }
-            });
+        let selected_target = volumes.first().map(|v| v.path.clone()).unwrap_or_else(|| {
+            if cfg!(windows) {
+                "C:\\".to_string()
+            } else {
+                "/".to_string()
+            }
+        });
 
         Self {
             volumes,
@@ -193,6 +190,25 @@ impl AppState {
         }
     }
 
+    /// Shows a finished scan and resets everything that referred to the previous one.
+    pub fn load_tree(&mut self, tree: DiskTree) {
+        let root = tree.root;
+        self.expanded.clear();
+        self.expand_anims.clear();
+        self.expanded.insert(root);
+        self.highlighted_ext = None;
+        self.selected_node = Some(root);
+        self.hovered_treemap_node = None;
+        self.treemap_root = Some(root);
+        self.largest_cache = tree.largest_files(500);
+        self.tree = Some(tree);
+        self.scan_status = ScanStatus::Idle;
+        self.invalidate_treemap();
+        self.rebuild_visible_rows();
+        self.last_search_query.clear();
+        self.update_search();
+    }
+
     /// Polls background scan state. Returns `true` if a scan is still running.
     pub fn poll_scan(&mut self) -> bool {
         let Some(shared) = self.shared_scan.clone() else {
@@ -210,21 +226,7 @@ impl AppState {
             self.shared_scan = None;
             match result {
                 Ok(tree) => {
-                    let root = tree.root;
-                    self.expanded.clear();
-                    self.expand_anims.clear();
-                    self.expanded.insert(root);
-                    self.highlighted_ext = None;
-                    self.selected_node = Some(root);
-                    self.hovered_treemap_node = None;
-                    self.treemap_root = Some(root);
-                    self.largest_cache = tree.largest_files(500);
-                    self.tree = Some(tree);
-                    self.scan_status = ScanStatus::Idle;
-                    self.invalidate_treemap();
-                    self.rebuild_visible_rows();
-                    self.last_search_query.clear();
-                    self.update_search();
+                    self.load_tree(tree);
                 }
                 Err(ScanError::Cancelled) => {
                     self.scan_status = ScanStatus::Idle;
@@ -237,9 +239,7 @@ impl AppState {
             return false;
         }
 
-        if let ScanStatus::Scanning {
-            progress: slot, ..
-        } = &mut self.scan_status
+        if let ScanStatus::Scanning { progress: slot, .. } = &mut self.scan_status
             && progress.is_some()
         {
             *slot = progress;
@@ -505,11 +505,6 @@ impl AppState {
     pub fn is_searching(&self) -> bool {
         !self.search_query.trim().is_empty()
     }
-}
-
-#[inline]
-pub fn rgb_to_color(rgb: u32) -> Color {
-    Color::hex(rgb & 0x00ff_ffff)
 }
 
 pub fn open_in_explorer(path: &str) {

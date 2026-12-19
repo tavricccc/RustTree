@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-pub use tree::{DiskTree, ExtensionStat, FileNode, SortColumn, SortOrder};
+pub use tree::{DiskTree, ExtensionStat, FileCategory, FileNode, SortColumn, SortOrder};
 pub use treemap::{TreemapLayout, TreemapRect};
 pub use volumes::{VolumeInfo, is_elevated, list_volumes, try_relaunch_elevated};
 
@@ -334,7 +334,10 @@ mod tests {
         assert_eq!(parsed.record_size, 1024);
 
         boot[3..11].copy_from_slice(b"MSDOS5.0");
-        assert!(matches!(parse_boot_sector(&boot), Err(ScanError::NotNtfs(_))));
+        assert!(matches!(
+            parse_boot_sector(&boot),
+            Err(ScanError::NotNtfs(_))
+        ));
     }
 
     #[test]
@@ -389,7 +392,8 @@ mod tests {
         assert_eq!(parsed_res.allocated_size, 0);
 
         // Corrupt USN must fail fixup.
-        let mut bad_rec = make_synthetic_mft_record(0x0001, &[make_file_name_attr(5, 3, "bad.bin")]);
+        let mut bad_rec =
+            make_synthetic_mft_record(0x0001, &[make_file_name_attr(5, 3, "bad.bin")]);
         bad_rec[510] ^= 0xFF;
         assert!(!apply_usa_fixup(&mut bad_rec, 512));
     }
@@ -436,13 +440,7 @@ mod tests {
         let f3 = b.add_node(dir_b, "readme", 1_000, 4_096, 400, false);
         let f4 = b.add_node(dir_b, "notes.md", 2_000, 4_096, 350, false);
 
-        let tree = b.finalize(
-            root,
-            PathBuf::from("C:\\"),
-            ScanEngine::ParallelWalk,
-            5,
-            0,
-        );
+        let tree = b.finalize(root, PathBuf::from("C:\\"), ScanEngine::ParallelWalk, 5, 0);
 
         assert_eq!(tree.node(root).allocated_size, 1_508_192);
         assert_eq!(tree.node(root).logical_size, 1_353_000);
@@ -517,7 +515,10 @@ mod tests {
                 let b = top[j];
                 let overlap_x = a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01;
                 let overlap_y = a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
-                assert!(!(overlap_x && overlap_y), "siblings overlapped: {a:?} vs {b:?}");
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "siblings overlapped: {a:?} vs {b:?}"
+                );
             }
         }
 
@@ -527,6 +528,44 @@ mod tests {
             let cy = r.y + r.h * 0.5;
             assert_eq!(layout.hit_test(cx, cy), Some(r.node_id));
         }
+    }
+
+    #[test]
+    fn test_treemap_joins_single_folder_chains() {
+        let mut b = DiskTreeBuilder::with_capacity(16, 256);
+        let root = b.add_node(NodeId::NONE, "root", 0, 0, 0, true);
+        let outer = b.add_node(root, "outer", 0, 0, 0, true);
+        let inner = b.add_node(outer, "inner", 0, 0, 0, true);
+        b.add_node(inner, "a.zip", 500, 500, 0, false);
+        b.add_node(inner, "b.exe", 400, 400, 0, false);
+        b.add_node(root, "c.mp4", 600, 600, 0, false);
+        let tree = b.finalize(root, PathBuf::from("root"), ScanEngine::ParallelWalk, 1, 0);
+
+        let layout = TreemapLayout::compute(&tree, root, 800.0, 600.0, 200);
+        let joined = layout
+            .rects
+            .iter()
+            .find(|r| r.is_container)
+            .expect("joined folder");
+        assert_eq!((joined.chain_head, joined.node_id), (outer, inner));
+        assert!(layout.rects.iter().all(|r| r.node_id != outer));
+        assert_eq!(tree.category_for_node(outer), FileCategory::Archive);
+    }
+
+    #[test]
+    fn test_treemap_keeps_folders_of_tiny_files_whole() {
+        let mut b = DiskTreeBuilder::with_capacity(6000, 65536);
+        let root = b.add_node(NodeId::NONE, "root", 0, 0, 0, true);
+        let cache = b.add_node(root, "cache", 0, 0, 0, true);
+        for i in 0..5000 {
+            b.add_node(cache, &format!("{i}.dll"), 10, 10, 0, false);
+        }
+        b.add_node(root, "big.iso", 50_000, 50_000, 0, false);
+        let tree = b.finalize(root, PathBuf::from("root"), ScanEngine::ParallelWalk, 1, 0);
+
+        let layout = TreemapLayout::compute(&tree, root, 800.0, 400.0, 4000);
+        assert_eq!(layout.rects.len(), 2);
+        assert!(layout.rects.iter().all(|r| !r.is_container));
     }
 
     #[test]

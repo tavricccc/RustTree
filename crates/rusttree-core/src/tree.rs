@@ -23,7 +23,7 @@ pub struct FileNode {
 #[derive(Debug, Clone)]
 pub struct ExtensionStat {
     pub ext: String,
-    pub color_rgb: u32,
+    pub category: FileCategory,
     pub allocated_size: u64,
     pub logical_size: u64,
     pub file_count: u64,
@@ -57,62 +57,65 @@ pub const NO_EXT_LABEL: &str = "(no ext)";
 const OTHER_EXT_LABEL: &str = "(other)";
 const MAX_INTERNED_EXTS: usize = (u16::MAX as usize) - 2;
 const DIR_EXT_ID: u16 = u16::MAX;
-const DIR_COLOR_RGB: u32 = 0x526071;
-const DEFAULT_FILE_COLOR_RGB: u32 = 0x647080;
 
-/// Curated editorial data-viz palette grouped by file category (no violet/neon).
-pub fn color_for_extension(ext: &str) -> u32 {
-    match ext {
-        // Video - terracotta coral
-        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
-        | "ts" | "m2ts" | "vob" | "3gp" | "ogv" | "asf" => 0xC85A4A,
+/// Broad kind of content. Drives coloring, so the palette stays small and keeps its meaning
+/// from one scan to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileCategory {
+    Program,
+    Media,
+    Archive,
+    Document,
+    Data,
+    Other,
+}
 
-        // Audio - warm ochre
-        "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" | "alac"
-        | "mid" | "midi" | "ape" | "ac3" => 0xC9863B,
+impl FileCategory {
+    pub const ALL: [FileCategory; 6] = [
+        FileCategory::Program,
+        FileCategory::Media,
+        FileCategory::Archive,
+        FileCategory::Document,
+        FileCategory::Data,
+        FileCategory::Other,
+    ];
 
-        // Image - muted sand gold
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
-        | "psd" | "raw" | "cr2" | "nef" | "arw" | "heic" | "heif" | "avif" | "exr" | "dds"
-        | "tga" | "ai" | "eps" => 0xB8983E,
+    /// Classifies a lowercase extension without its leading dot.
+    pub fn from_extension(ext: &str) -> Self {
+        match ext {
+            "exe" | "dll" | "sys" | "so" | "dylib" | "bin" | "pdb" | "lib" | "a" | "o" | "obj"
+            | "rlib" | "rmeta" | "wasm" | "com" | "scr" | "ocx" | "drv" | "node" | "elf"
+            | "efi" | "pyd" | "mui" => Self::Program,
 
-        // Archive / Package - steel cerulean
-        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "lz4" | "cab"
-        | "msi" | "nupkg" | "whl" | "jar" | "war" | "apk" | "deb" | "rpm" | "crate" | "vsix" => {
-            0x3B7EA1
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
+            | "ts" | "m2ts" | "vob" | "3gp" | "ogv" | "asf" | "mp3" | "flac" | "wav" | "aac"
+            | "ogg" | "m4a" | "wma" | "opus" | "aiff" | "alac" | "mid" | "midi" | "ape" | "ac3"
+            | "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
+            | "psd" | "cr2" | "nef" | "arw" | "heic" | "heif" | "avif" | "exr" | "dds" | "tga"
+            | "ai" | "eps" => Self::Media,
+
+            "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "lz4" | "cab"
+            | "msi" | "msix" | "appx" | "nupkg" | "whl" | "jar" | "war" | "apk" | "deb" | "rpm"
+            | "crate" | "vsix" | "asar" => Self::Archive,
+
+            "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "cs" | "java" | "kt" | "kts"
+            | "py" | "pyi" | "js" | "mjs" | "cjs" | "jsx" | "tsx" | "go" | "rb" | "php"
+            | "swift" | "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "html" | "htm" | "css"
+            | "scss" | "less" | "json" | "jsonc" | "jsonl" | "yaml" | "yml" | "toml" | "xml"
+            | "ini" | "cfg" | "conf" | "txt" | "md" | "markdown" | "log" | "sql" | "lock"
+            | "lua" | "zig" | "vue" | "svelte" | "map" | "pdf" | "doc" | "docx" | "xls"
+            | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "rtf" | "epub" | "csv" | "tsv"
+            | "one" | "pages" | "numbers" | "key" | "tex" => Self::Document,
+
+            // Disk images, databases, machine-learning models and packed game assets.
+            "iso" | "img" | "raw" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" | "ext4" | "wim"
+            | "esd" | "dmg" | "ova" | "ovf" | "db" | "sqlite" | "sqlite3" | "mdb" | "ldf"
+            | "mdf" | "edb" | "bak" | "dat" | "data" | "gguf" | "safetensors" | "onnx" | "pak"
+            | "vpk" | "wad" | "cas" | "ucas" | "utoc" | "texpack" | "ress" | "assets"
+            | "bundle" | "binlog" => Self::Data,
+
+            _ => Self::Other,
         }
-
-        // Executable / Binary / Native Lib - slate cobalt
-        "exe" | "dll" | "sys" | "so" | "dylib" | "bin" | "pdb" | "lib" | "a" | "o" | "obj"
-        | "rlib" | "rmeta" | "wasm" | "com" | "scr" | "ocx" | "drv" | "node" | "elf" | "efi" => {
-            0x3A6EA5
-        }
-
-        // Code / Text / Config - pine teal
-        "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "cs" | "java" | "kt" | "kts" | "py"
-        | "pyi" | "js" | "mjs" | "cjs" | "jsx" | "tsx" | "go" | "rb" | "php" | "swift" | "sh"
-        | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "html" | "htm" | "css" | "scss" | "less"
-        | "json" | "jsonc" | "yaml" | "yml" | "toml" | "xml" | "ini" | "cfg" | "conf" | "txt"
-        | "md" | "markdown" | "log" | "sql" | "lock" | "lua" | "zig" | "vue" | "svelte" => {
-            0x2E8A7E
-        }
-
-        // Document - forest sage
-        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
-        | "rtf" | "epub" | "csv" | "tsv" | "one" | "pages" | "numbers" | "key" | "tex" => {
-            0x4B8B5E
-        }
-
-        // Disk Image / VM / Database / Game Assets - rust copper
-        "iso" | "img" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" | "wim" | "esd" | "dmg"
-        | "ova" | "ovf" | "db" | "sqlite" | "sqlite3" | "mdb" | "ldf" | "mdf" | "bak" | "pak"
-        | "vpk" | "wad" | "cas" | "ucas" | "utoc" | "binlog" => 0xB35C44,
-
-        // No extension - deeper slate
-        NO_EXT_LABEL => 0x5B6777,
-
-        // System / Other - clean neutral slate
-        _ => DEFAULT_FILE_COLOR_RGB,
     }
 }
 
@@ -193,7 +196,10 @@ impl DiskTree {
 
     pub fn extension(&self, id: NodeId) -> &str {
         let ext_id = self.nodes[id.index()].ext_id as usize;
-        self.ext_stats.get(ext_id).map(|e| e.ext.as_str()).unwrap_or("")
+        self.ext_stats
+            .get(ext_id)
+            .map(|e| e.ext.as_str())
+            .unwrap_or("")
     }
 
     pub fn children(&self, id: NodeId) -> Vec<NodeId> {
@@ -220,8 +226,9 @@ impl DiskTree {
             let na = &self.nodes[a.index()];
             let nb = &self.nodes[b.index()];
             let ord = match col {
-                SortColumn::Name => cmp_ignore_ascii_case(self.name(a), self.name(b))
-                    .then_with(|| a.0.cmp(&b.0)),
+                SortColumn::Name => {
+                    cmp_ignore_ascii_case(self.name(a), self.name(b)).then_with(|| a.0.cmp(&b.0))
+                }
                 SortColumn::AllocatedSize => na
                     .allocated_size
                     .cmp(&nb.allocated_size)
@@ -350,31 +357,12 @@ impl DiskTree {
         matches
     }
 
-    pub fn color_for_node(&self, id: NodeId) -> u32 {
-        if id.is_none() || id.index() >= self.nodes.len() {
-            return DEFAULT_FILE_COLOR_RGB;
-        }
-        let n = &self.nodes[id.index()];
-        if n.is_dir {
-            return DIR_COLOR_RGB;
-        }
-        self.ext_stats
-            .get(n.ext_id as usize)
-            .map(|e| e.color_rgb)
-            .unwrap_or(DEFAULT_FILE_COLOR_RGB)
-    }
-
-    /// Vivid color for Treemap tiles: files use their extension color, directories inherit
-    /// the color of their dominant (largest) descendant extension so folders never turn drab gray.
-    pub fn treemap_color_for_node(&self, id: NodeId) -> u32 {
-        if id.is_none() || id.index() >= self.nodes.len() {
-            return DEFAULT_FILE_COLOR_RGB;
-        }
-        let n = &self.nodes[id.index()];
-        self.ext_stats
-            .get(n.ext_id as usize)
-            .map(|e| e.color_rgb)
-            .unwrap_or(DEFAULT_FILE_COLOR_RGB)
+    /// Category of a file, or of a directory's dominant (largest-child) content.
+    pub fn category_for_node(&self, id: NodeId) -> FileCategory {
+        self.nodes
+            .get(id.index())
+            .and_then(|n| self.ext_stats.get(n.ext_id as usize))
+            .map_or(FileCategory::Other, |e| e.category)
     }
 
     /// Returns true if a file has `target_ext`, or a directory's dominant extension is `target_ext`.
@@ -608,12 +596,12 @@ impl DiskTreeBuilder {
             .filter(|&i| ext_files[i] > 0)
             .map(|i| {
                 let ext = std::mem::take(&mut self.ext_names[i]);
-                let color_rgb = color_for_extension(&ext);
+                let category = FileCategory::from_extension(&ext);
                 (
                     i,
                     ExtensionStat {
                         ext,
-                        color_rgb,
+                        category,
                         allocated_size: ext_alloc[i],
                         logical_size: ext_logic[i],
                         file_count: ext_files[i],
@@ -629,29 +617,9 @@ impl DiskTreeBuilder {
                 .then_with(|| a.1.ext.cmp(&b.1.ext))
         });
 
-        /// 10-color high-distinction palette (dark ink #09090B has >= 5.2:1 contrast on every color).
-        const TOP_EXT_PALETTE: [u32; 10] = [
-            0x3B82F6, // blue
-            0xF97316, // orange
-            0x22C55E, // green
-            0xFACC15, // yellow
-            0xEF4444, // red
-            0x06B6D4, // cyan
-            0xA3E635, // lime
-            0xEC4899, // pink
-            0x14B8A6, // teal
-            0xD97706, // copper
-        ];
-
         let mut remap = vec![u16::MAX; num_exts];
         let mut ext_stats = Vec::with_capacity(indexed.len());
-        for (new_idx, (old_idx, mut stat)) in indexed.into_iter().enumerate() {
-            stat.color_rgb = if new_idx < TOP_EXT_PALETTE.len() {
-                TOP_EXT_PALETTE[new_idx]
-            } else {
-                let base = TOP_EXT_PALETTE[hash_ext(&stat.ext) % TOP_EXT_PALETTE.len()];
-                mix_rgb_with_white(base, 0.40)
-            };
+        for (new_idx, (old_idx, stat)) in indexed.into_iter().enumerate() {
             remap[old_idx] = new_idx as u16;
             ext_stats.push(stat);
         }
@@ -676,27 +644,6 @@ impl DiskTreeBuilder {
             ext_stats,
         }
     }
-}
-
-#[inline]
-fn hash_ext(s: &str) -> usize {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in s.as_bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h as usize
-}
-
-#[inline]
-fn mix_rgb_with_white(rgb: u32, t: f32) -> u32 {
-    let r = ((rgb >> 16) & 0xff) as f32;
-    let g = ((rgb >> 8) & 0xff) as f32;
-    let b = (rgb & 0xff) as f32;
-    let nr = (r + (255.0 - r) * t).round().clamp(0.0, 255.0) as u32;
-    let ng = (g + (255.0 - g) * t).round().clamp(0.0, 255.0) as u32;
-    let nb = (b + (255.0 - b) * t).round().clamp(0.0, 255.0) as u32;
-    (nr << 16) | (ng << 8) | nb
 }
 
 #[inline]

@@ -1,5 +1,5 @@
 use cpui::{Appearance, Locale};
-use rusttree_core::{ScanEngine, ScanPhase};
+use rusttree_core::{FileCategory, ScanEngine, ScanPhase};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
@@ -53,6 +53,23 @@ impl Lang {
         }
     }
 
+    pub fn category_label(self, category: FileCategory) -> &'static str {
+        match (self, category) {
+            (Lang::ZhTw, FileCategory::Program) => "程式",
+            (Lang::ZhTw, FileCategory::Media) => "影音圖片",
+            (Lang::ZhTw, FileCategory::Archive) => "壓縮封裝",
+            (Lang::ZhTw, FileCategory::Document) => "文件與程式碼",
+            (Lang::ZhTw, FileCategory::Data) => "資料與遊戲素材",
+            (Lang::ZhTw, FileCategory::Other) => "其他",
+            (Lang::En, FileCategory::Program) => "Programs",
+            (Lang::En, FileCategory::Media) => "Media",
+            (Lang::En, FileCategory::Archive) => "Archives",
+            (Lang::En, FileCategory::Document) => "Documents & code",
+            (Lang::En, FileCategory::Data) => "Data & game assets",
+            (Lang::En, FileCategory::Other) => "Other",
+        }
+    }
+
     pub fn phase_label(self, phase: ScanPhase) -> &'static str {
         match (self, phase) {
             (Lang::ZhTw, ScanPhase::ReadingMft) => "讀取 NTFS MFT…",
@@ -103,8 +120,12 @@ impl Lang {
     ) -> String {
         let phase_str = self.phase_label(phase);
         match self {
-            Lang::ZhTw => format!("{phase_str} · {files} 個檔案 · {dirs} 個資料夾 · {bytes} ({elapsed:.1}s)"),
-            Lang::En => format!("{phase_str} · {files} files · {dirs} folders · {bytes} ({elapsed:.1}s)"),
+            Lang::ZhTw => {
+                format!("{phase_str} · {files} 個檔案 · {dirs} 個資料夾 · {bytes} ({elapsed:.1}s)")
+            }
+            Lang::En => {
+                format!("{phase_str} · {files} files · {dirs} folders · {bytes} ({elapsed:.1}s)")
+            }
         }
     }
 
@@ -156,6 +177,10 @@ pub struct Strings {
     pub tab_largest: &'static str,
     pub view_mode_aria: &'static str,
     pub theme_aria: &'static str,
+    pub window_minimize: &'static str,
+    pub window_maximize: &'static str,
+    pub window_restore: &'static str,
+    pub window_close: &'static str,
 
     pub col_name: &'static str,
     pub col_pct: &'static str,
@@ -183,7 +208,6 @@ pub struct Strings {
 
     pub treemap_up: &'static str,
     pub treemap_reset: &'static str,
-    pub treemap_empty: &'static str,
 
     pub empty_title: &'static str,
     pub empty_desc: &'static str,
@@ -217,6 +241,10 @@ const ZH_TW: Strings = Strings {
     tab_largest: "最大",
     view_mode_aria: "檢視模式",
     theme_aria: "切換佈景主題",
+    window_minimize: "最小化",
+    window_maximize: "最大化",
+    window_restore: "還原",
+    window_close: "關閉",
 
     col_name: "名稱",
     col_pct: "佔比",
@@ -244,7 +272,6 @@ const ZH_TW: Strings = Strings {
 
     treemap_up: "上一層",
     treemap_reset: "重設",
-    treemap_empty: "掃描完成後將顯示空間分佈圖",
 
     empty_title: "分析硬碟空間分佈",
     empty_desc: "從上方選擇硬碟或資料夾開始掃描，也可以直接將資料夾拖曳到視窗中。",
@@ -278,6 +305,10 @@ const EN: Strings = Strings {
     tab_largest: "Largest",
     view_mode_aria: "View mode",
     theme_aria: "Toggle theme",
+    window_minimize: "Minimize",
+    window_maximize: "Maximize",
+    window_restore: "Restore",
+    window_close: "Close",
 
     col_name: "Name",
     col_pct: "%",
@@ -305,7 +336,6 @@ const EN: Strings = Strings {
 
     treemap_up: "Up",
     treemap_reset: "Reset",
-    treemap_empty: "Treemap appears here after scanning",
 
     empty_title: "Analyze Disk Space",
     empty_desc: "Pick a drive or folder above to scan, or drop a folder directly onto this window.",
