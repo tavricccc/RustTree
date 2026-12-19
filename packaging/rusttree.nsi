@@ -82,7 +82,6 @@ LangString Needs64Bit ${LANG_TRADCHINESE} "RustTree 需要 64 位元的 Windows�
 !macro RegisterVerb Key
   WriteRegStr SHCTX "Software\Classes\${Key}\shell\RustTree" "" "$(AnalyzeVerb)"
   WriteRegStr SHCTX "Software\Classes\${Key}\shell\RustTree" "Icon" "$INSTDIR\RustTree.exe,0"
-  WriteRegStr SHCTX "Software\Classes\${Key}\shell\RustTree" "MultiSelectModel" "Single"
   WriteRegStr SHCTX "Software\Classes\${Key}\shell\RustTree\command" "" '"$INSTDIR\RustTree.exe" "%V"'
 !macroend
 
@@ -90,6 +89,12 @@ LangString Needs64Bit ${LANG_TRADCHINESE} "RustTree 需要 64 位元的 Windows�
   DeleteRegKey SHCTX "Software\Classes\Drive\shell\RustTree"
   DeleteRegKey SHCTX "Software\Classes\Directory\shell\RustTree"
   DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\RustTree"
+!macroend
+
+; Hides the entry when several items are selected. Never set it on Directory\Background: nothing is
+; selected there, so Windows would always hide the entry.
+!macro SingleSelectionOnly Key
+  WriteRegStr SHCTX "Software\Classes\${Key}\shell\RustTree" "MultiSelectModel" "Single"
 !macroend
 
 Function .onInit
@@ -139,6 +144,8 @@ Section "$(ContextMenuSection)"
   !insertmacro RegisterVerb "Drive"
   !insertmacro RegisterVerb "Directory"
   !insertmacro RegisterVerb "Directory\Background"
+  !insertmacro SingleSelectionOnly "Drive"
+  !insertmacro SingleSelectionOnly "Directory"
 SectionEnd
 
 Section /o "$(DesktopSection)"
