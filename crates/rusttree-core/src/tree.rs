@@ -595,9 +595,32 @@ impl DiskTreeBuilder {
                 .then_with(|| a.1.ext.cmp(&b.1.ext))
         });
 
+/// High-distinction vivid palette assigned to the top extensions by size (no violet/lavender).
+const TOP_EXT_PALETTE: [u32; 16] = [
+    0x2563EB, // vivid royal blue
+    0xF97316, // vivid tangerine orange
+    0x16A34A, // vivid emerald green
+    0xEAB308, // vivid golden yellow
+    0xEF4444, // vivid crimson red
+    0x06B6D4, // vivid cyan
+    0x84CC16, // vivid lime green
+    0xF59E0B, // vivid amber
+    0x0EA5E9, // vivid sky blue
+    0xFB7185, // vivid coral rose
+    0x10B981, // vivid mint green
+    0xE11D48, // ruby red
+    0x14B8A6, // vivid teal
+    0xD97706, // rich copper orange
+    0x65A30D, // bright olive green
+    0x0284C7, // deep ocean blue
+];
+
         let mut remap = vec![u16::MAX; num_exts];
         let mut ext_stats = Vec::with_capacity(indexed.len());
-        for (new_idx, (old_idx, stat)) in indexed.into_iter().enumerate() {
+        for (new_idx, (old_idx, mut stat)) in indexed.into_iter().enumerate() {
+            if new_idx < TOP_EXT_PALETTE.len() {
+                stat.color_rgb = TOP_EXT_PALETTE[new_idx];
+            }
             remap[old_idx] = new_idx as u16;
             ext_stats.push(stat);
         }

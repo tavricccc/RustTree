@@ -20,13 +20,13 @@ pub struct TreemapLayout {
     pub rects: Vec<TreemapRect>,
 }
 
-const MAX_DEPTH: u8 = 2;
-const MIN_RECT_DIM: f32 = 8.0;
-const MIN_CONTAINER_W: f32 = 96.0;
-const MIN_CONTAINER_H: f32 = 48.0;
-const CONTAINER_HEADER_H: f32 = 20.0;
-const CONTAINER_PAD: f32 = 3.0;
-const SIBLING_GAP: f32 = 2.0;
+const MAX_DEPTH: u8 = 3;
+const MIN_RECT_DIM: f32 = 5.0;
+const MIN_CONTAINER_W: f32 = 86.0;
+const MIN_CONTAINER_H: f32 = 44.0;
+const CONTAINER_HEADER_H: f32 = 18.0;
+const CONTAINER_PAD: f32 = 2.0;
+const SIBLING_GAP: f32 = 1.5;
 
 impl TreemapLayout {
     pub fn compute(

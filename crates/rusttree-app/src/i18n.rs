@@ -195,6 +195,8 @@ pub struct Strings {
     pub notice_cancelled: &'static str,
     pub admin_mft_hint: &'static str,
     pub admin_mft_tooltip: &'static str,
+    pub ext_sidebar_title: &'static str,
+    pub ext_sidebar_empty: &'static str,
 }
 
 const ZH_TW: Strings = Strings {
@@ -253,8 +255,10 @@ const ZH_TW: Strings = Strings {
     status_idle: "就緒",
     notice_copied: "已複製路徑到剪貼簿",
     notice_cancelled: "已取消掃描",
-    admin_mft_hint: "管理員可啟用 MFT",
-    admin_mft_tooltip: "系統管理員模式可啟用 NTFS MFT 極速掃描",
+    admin_mft_hint: "管理員啟用 MFT",
+    admin_mft_tooltip: "以系統管理員重新啟動以啟用 NTFS MFT 極速掃描",
+    ext_sidebar_title: "副檔名",
+    ext_sidebar_empty: "無副檔名資料",
 };
 
 const EN: Strings = Strings {
@@ -313,6 +317,8 @@ const EN: Strings = Strings {
     status_idle: "Ready",
     notice_copied: "Copied path to clipboard",
     notice_cancelled: "Scan cancelled",
-    admin_mft_hint: "Admin for MFT",
-    admin_mft_tooltip: "Run as Administrator to enable instant NTFS MFT scanning",
+    admin_mft_hint: "Elevate for MFT",
+    admin_mft_tooltip: "Relaunch as Administrator to enable instant NTFS MFT scanning",
+    ext_sidebar_title: "Extensions",
+    ext_sidebar_empty: "No extensions",
 };

@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use cpui::{Align, Color, CursorIcon, FileDialog, IconName, Rect, Sizing, Ui};
+use cpui::{
+    Align, Color, CursorIcon, FileDialog, IconName, LineCap, LineJoin, Motion, Path, Rect, Sizing,
+    StrokeStyle, Ui,
+};
 use rusttree_core::{
     NodeId, SortColumn, SortOrder, format_bytes, format_count, format_timestamp,
 };
@@ -30,6 +33,8 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let mut sort_clicked: Option<SortColumn> = None;
     let mut trigger_scan: Option<PathBuf> = None;
     let mut clear_search = false;
+    let mut toggle_highlight_ext: Option<u16> = None;
+    let mut clear_highlight_ext = false;
 
     ui.column().fill().bg(theme.background).children(|ui| {
         // Empty / scanning state when no tree is loaded yet.
@@ -186,17 +191,37 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
             );
         } else {
             match state.active_tab {
-                AppTab::Tree => show_tree_table(
-                    ui,
-                    state,
-                    &mut sort_clicked,
-                    &mut toggle_node,
-                    &mut select_node,
-                    &mut zoom_node,
-                    &mut open_explorer_path,
-                    &mut copy_path,
-                ),
-                AppTab::FileTypes => show_file_types_view(ui, state),
+                AppTab::Tree => {
+                    let mut ext_w = state.ext_panel_width;
+                    ui.resizable(&mut ext_w)
+                        .size_second()
+                        .min(200)
+                        .min_rest(420)
+                        .first(|ui| {
+                            ui.column().fill().children(|ui| {
+                                show_tree_table(
+                                    ui,
+                                    state,
+                                    &mut sort_clicked,
+                                    &mut toggle_node,
+                                    &mut select_node,
+                                    &mut zoom_node,
+                                    &mut open_explorer_path,
+                                    &mut copy_path,
+                                );
+                            });
+                        })
+                        .second(|ui| {
+                            show_extensions_sidebar(
+                                ui,
+                                state,
+                                &mut toggle_highlight_ext,
+                                &mut clear_highlight_ext,
+                            );
+                        });
+                    state.ext_panel_width = ext_w;
+                }
+                AppTab::FileTypes => show_file_types_view(ui, state, &mut toggle_highlight_ext),
                 AppTab::Largest => show_largest_view(
                     ui,
                     state,
@@ -231,6 +256,12 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     if let Some(path) = copy_path {
         ui.copy_text(&path);
         state.set_notice(state.lang.tr().notice_copied);
+    }
+    if clear_highlight_ext {
+        state.highlighted_ext = None;
+    }
+    if let Some(ext_id) = toggle_highlight_ext {
+        state.toggle_highlighted_ext(ext_id);
     }
     if let Some(path) = trigger_scan {
         let waker = ui.waker();
@@ -342,6 +373,9 @@ fn show_tree_table(
         let pct = (node.allocated_size as f64 / root_alloc as f64).clamp(0.0, 1.0);
         let dot_color = rgb_to_color(tree.color_for_node(row.node_id));
         let row_bg = if is_selected { sel_bg } else { theme.background };
+        let anim_prog = state.row_anim_progress(row.node_id);
+        let row_opacity = anim_prog.unwrap_or(1.0);
+        let anim_slide = anim_prog.map_or(0.0, |p| (1.0 - p) * 8.0);
 
         let mut chevron_clicked = false;
         let (_, resp) = ui
@@ -349,6 +383,7 @@ fn show_tree_table(
             .w_fill()
             .h(ROW_HEIGHT)
             .bg(row_bg)
+            .opacity(row_opacity)
             .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
             .children_with_response(|ui| {
                 ui.row()
@@ -359,17 +394,20 @@ fn show_tree_table(
                     .children(|ui| {
                         // Indented name column.
                         ui.row().w_fill().gap(6).children(|ui| {
-                            let indent = f32::from(row.depth) * 16.0;
+                            let indent = f32::from(row.depth) * 16.0 + anim_slide;
                             if indent > 0.0 {
                                 ui.row().w(indent).h(1);
                             }
 
                             if row.has_children {
-                                let chev_icon = if row.is_expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                };
+                                let is_visually_expanded =
+                                    row.is_expanded && !state.is_closing(row.node_id);
+                                let chev_t = ui.animate_with(
+                                    ("chev", row.node_id.0),
+                                    if is_visually_expanded { 1.0 } else { 0.0 },
+                                    Motion::new(0.16).ease_out(),
+                                );
+                                let chev_color = theme.muted_foreground;
                                 let (_, chev_resp) = ui
                                     .row()
                                     .w(18)
@@ -378,9 +416,26 @@ fn show_tree_table(
                                     .rounded_sm()
                                     .hover(|s| s.bg(theme.muted))
                                     .children_with_response(|ui| {
-                                        ui.icon(chev_icon)
-                                            .size(12)
-                                            .text_color(theme.muted_foreground);
+                                        ui.canvas(16, 16)
+                                            .pointer_events_none()
+                                            .paint(move |p| {
+                                                let angle = chev_t * std::f32::consts::FRAC_PI_2;
+                                                let (sin, cos) = angle.sin_cos();
+                                                let rot = |x: f32, y: f32| {
+                                                    (8.0 + x * cos - y * sin, 8.0 + x * sin + y * cos)
+                                                };
+                                                let p0 = rot(-2.0, -3.5);
+                                                let p1 = rot(2.0, 0.0);
+                                                let p2 = rot(-2.0, 3.5);
+                                                let mut path = Path::new();
+                                                path.move_to(p0.0, p0.1)
+                                                    .line_to(p1.0, p1.1)
+                                                    .line_to(p2.0, p2.1);
+                                                let style = StrokeStyle::new(1.5)
+                                                    .cap(LineCap::Round)
+                                                    .join(LineJoin::Round);
+                                                p.stroke_path(&path, style, chev_color);
+                                            });
                                     });
                                 if chev_resp.hovered() {
                                     ui.set_cursor(CursorIcon::Pointer);
@@ -497,7 +552,12 @@ fn show_tree_table(
     });
 }
 
-fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState) {
+fn show_extensions_sidebar(
+    ui: &mut Ui<'_>,
+    state: &AppState,
+    toggle_highlight_ext: &mut Option<u16>,
+    clear_highlight_ext: &mut bool,
+) {
     let Some(tree) = &state.tree else {
         return;
     };
@@ -505,6 +565,126 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState) {
     let tr = state.lang.tr();
     let stats = tree.extension_stats();
     let total_alloc = tree.node(tree.root).allocated_size.max(1);
+    let sel_bg = selection_tint(&theme);
+    let hover_bg = theme.muted.alpha(0.55);
+    let row_border = theme.border.alpha(0.35);
+
+    ui.column().fill().bg(theme.background).children(|ui| {
+        // Compact 28px header aligned with the tree table header.
+        ui.row()
+            .w_fill()
+            .h(28)
+            .px(12)
+            .gap(8)
+            .bg(theme.background)
+            .children(|ui| {
+                ui.text(tr.ext_sidebar_title)
+                    .text_sm()
+                    .font_medium()
+                    .muted();
+                ui.spacer();
+                if state.highlighted_ext.is_some()
+                    && ui
+                        .button(tr.action_clear)
+                        .ghost()
+                        .small()
+                        .clicked()
+                {
+                    *clear_highlight_ext = true;
+                }
+            });
+
+        hairline(ui, theme.border.alpha(0.55));
+
+        if stats.is_empty() {
+            ui.column()
+                .fill()
+                .justify_center()
+                .items_center()
+                .children(|ui| {
+                    ui.text(tr.ext_sidebar_empty).text_sm().muted();
+                });
+            return;
+        }
+
+        ui.list(stats.len())
+            .row_height(28.0)
+            .fill()
+            .show(|ui, idx| {
+                let ext = &stats[idx];
+                let ext_id = idx as u16;
+                let is_active = state.highlighted_ext == Some(ext_id);
+                let color = rgb_to_color(ext.color_rgb);
+                let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0) * 100.0;
+                let row_bg = if is_active { sel_bg } else { theme.background };
+
+                let (_, resp) = ui
+                    .column()
+                    .w_fill()
+                    .h(28)
+                    .bg(row_bg)
+                    .hover(|s| if is_active { s } else { s.bg(hover_bg) })
+                    .children_with_response(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .h(27)
+                            .px(10)
+                            .gap(8)
+                            .children(|ui| {
+                                // Crisp 4px vertical vivid color bar.
+                                ui.canvas(4, 18)
+                                    .pointer_events_none()
+                                    .paint(move |p| {
+                                        p.rounded(Rect::new(0.0, 0.0, 4.0, 18.0), 2.0, color);
+                                    });
+
+                                let label = format_ext_label(&ext.ext, tr);
+                                ui.text(label)
+                                    .text_sm()
+                                    .font_medium()
+                                    .mono()
+                                    .truncate()
+                                    .w_fill();
+
+                                ui.text(format_args!("{pct:.1}%"))
+                                    .text_sm()
+                                    .muted()
+                                    .tabular_nums(true)
+                                    .text_align(Align::End)
+                                    .w(44);
+
+                                ui.text(format_bytes(ext.allocated_size))
+                                    .text_sm()
+                                    .tabular_nums(true)
+                                    .text_align(Align::End)
+                                    .w(68);
+                            });
+                        hairline(ui, row_border);
+                    });
+
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if resp.clicked() {
+                    *toggle_highlight_ext = Some(ext_id);
+                }
+            });
+    });
+}
+
+fn show_file_types_view(
+    ui: &mut Ui<'_>,
+    state: &AppState,
+    toggle_highlight_ext: &mut Option<u16>,
+) {
+    let Some(tree) = &state.tree else {
+        return;
+    };
+    let theme = ui.theme();
+    let tr = state.lang.tr();
+    let stats = tree.extension_stats();
+    let total_alloc = tree.node(tree.root).allocated_size.max(1);
+    let sel_bg = selection_tint(&theme);
     let hover_bg = theme.muted.alpha(0.55);
     let row_border = theme.border.alpha(0.35);
 
@@ -557,15 +737,19 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState) {
         .fill()
         .show(|ui, idx| {
             let ext = &stats[idx];
+            let ext_id = idx as u16;
+            let is_active = state.highlighted_ext == Some(ext_id);
             let color = rgb_to_color(ext.color_rgb);
             let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0);
+            let row_bg = if is_active { sel_bg } else { theme.background };
 
-            ui.column()
+            let (_, resp) = ui
+                .column()
                 .w_fill()
                 .h(ROW_HEIGHT)
-                .bg(theme.background)
-                .hover(|s| s.bg(hover_bg))
-                .children(|ui| {
+                .bg(row_bg)
+                .hover(|s| if is_active { s } else { s.bg(hover_bg) })
+                .children_with_response(|ui| {
                     ui.row()
                         .w_fill()
                         .h(ROW_HEIGHT - 1.0)
@@ -574,13 +758,7 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState) {
                         .children(|ui| {
                             ui.row().w(140).gap(8).children(|ui| {
                                 color_dot(ui, color);
-                                let label = if ext.ext.is_empty() {
-                                    tr.no_ext.to_string()
-                                } else if ext.ext.starts_with('.') {
-                                    ext.ext.clone()
-                                } else {
-                                    format!(".{}", ext.ext)
-                                };
+                                let label = format_ext_label(&ext.ext, tr);
                                 ui.text(label).text_sm().font_medium().mono().truncate();
                             });
 
@@ -626,6 +804,13 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState) {
                         });
                     hairline(ui, row_border);
                 });
+
+            if resp.hovered() {
+                ui.set_cursor(CursorIcon::Pointer);
+            }
+            if resp.clicked() {
+                *toggle_highlight_ext = Some(ext_id);
+            }
         });
 }
 
@@ -973,6 +1158,16 @@ fn pct_bar_cell(ui: &mut Ui<'_>, pct: f32, color: Color, width: f32) {
             .text_align(Align::End)
             .w_fill();
     });
+}
+
+fn format_ext_label(ext: &str, tr: &crate::i18n::Strings) -> String {
+    if ext.is_empty() || ext == "(no ext)" {
+        tr.no_ext.to_string()
+    } else if ext.starts_with('.') || ext.starts_with('(') {
+        ext.to_string()
+    } else {
+        format!(".{ext}")
+    }
 }
 
 pub fn display_node_name(tree: &rusttree_core::DiskTree, id: NodeId, lang: Lang) -> String {

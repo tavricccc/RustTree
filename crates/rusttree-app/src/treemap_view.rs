@@ -149,7 +149,13 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                     }
 
                                     let card = Rect::new(0.5, 0.5, w - 1.0, card_h - 1.0);
-                                    p.rounded(card, CARD_RADIUS, t.surface);
+                                    let dark = t.is_dark();
+                                    let card_ground = if dark {
+                                        Color::hex(0x111114)
+                                    } else {
+                                        Color::hex(0xe4e4e7)
+                                    };
+                                    p.rounded(card, CARD_RADIUS, card_ground);
 
                                     let inner_x = CARD_PAD;
                                     let inner_y = CARD_PAD;
@@ -181,7 +187,6 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                         return;
                                     };
 
-                                    let dark = t.is_dark();
                                     let folder_title_font =
                                         Font::ui(11.5).weight(FontWeight::MEDIUM);
                                     let folder_size_font = Font::ui(10.5).tabular_nums();
@@ -193,6 +198,7 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
 
                                     let mut hovered_outline: Option<(Rect, f32)> = None;
                                     let mut selected_outline: Option<(Rect, f32)> = None;
+                                    let mut ext_match_outlines: Vec<(Rect, f32)> = Vec::new();
 
                                     for r in &state.treemap_layout.rects {
                                         if r.w < 1.0 || r.h < 1.0 {
@@ -291,111 +297,127 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                             }
                                         } else {
                                             let radius = if r.w >= 10.0 && r.h >= 10.0 {
-                                                3.0
+                                                2.5
                                             } else {
-                                                1.5
+                                                1.0
                                             };
-                                            // Harmonize editorial palette with dark/light surface.
-                                            let mut fill = if dark {
-                                                base.mix(Color::hex(0x18181b), 0.22)
+                                            let node = tree.node(r.node_id);
+                                            let highlight_state =
+                                                state.highlighted_ext.map(|target_ext| {
+                                                    !node.is_dir && node.ext_id == target_ext
+                                                });
+                                            let is_dimmed = highlight_state == Some(false);
+                                            let is_ext_match = highlight_state == Some(true);
+
+                                            // Full, vivid tile color; dim non-matching tiles when filtering by extension.
+                                            let mut fill = if is_dimmed {
+                                                base.alpha(0.16)
                                             } else {
-                                                base.mix(Color::hex(0xffffff), 0.08)
+                                                base
                                             };
-                                            if is_hovered {
-                                                fill = fill.mix(
-                                                    Color::hex(0xffffff),
-                                                    if dark { 0.16 } else { 0.22 },
-                                                );
+                                            if is_hovered && !is_dimmed {
+                                                fill = fill.mix(Color::hex(0xffffff), 0.14);
                                             }
 
                                             p.rounded(tile_rect, radius, fill);
 
-                                            // Subtle top highlight & 1px border for crisp tile separation.
-                                            if r.w >= 16.0 && r.h >= 16.0 {
-                                                let hi = Color::hex(0xffffff)
-                                                    .alpha(if dark { 0.10 } else { 0.24 });
+                                            // Tactile cushion/bevel depth: 1px light top/left, 1px dark bottom/right.
+                                            if !is_dimmed && r.w >= 4.0 && r.h >= 4.0 {
+                                                let hi = Color::hex(0xffffff).alpha(0.24);
+                                                let lo = Color::hex(0x000000).alpha(0.32);
+                                                let inset =
+                                                    radius.min(r.w * 0.25).min(r.h * 0.25);
                                                 p.line(
-                                                    (rx + radius, ry + 0.5),
-                                                    (rx + r.w - radius, ry + 0.5),
+                                                    (rx + inset, ry + 0.5),
+                                                    (rx + r.w - inset, ry + 0.5),
                                                     1.0,
                                                     hi,
                                                 );
-                                            }
-                                            if r.w >= 12.0 && r.h >= 12.0 {
-                                                let edge = Color::hex(0x000000)
-                                                    .alpha(if dark { 0.24 } else { 0.10 });
-                                                stroke_rounded_rect(
-                                                    p,
-                                                    Rect::new(
-                                                        rx + 0.5,
-                                                        ry + 0.5,
-                                                        (r.w - 1.0).max(0.0),
-                                                        (r.h - 1.0).max(0.0),
-                                                    ),
-                                                    radius,
+                                                p.line(
+                                                    (rx + 0.5, ry + inset),
+                                                    (rx + 0.5, ry + r.h - inset),
                                                     1.0,
-                                                    edge,
+                                                    hi,
+                                                );
+                                                p.line(
+                                                    (rx + inset, ry + r.h - 0.5),
+                                                    (rx + r.w - inset, ry + r.h - 0.5),
+                                                    1.0,
+                                                    lo,
+                                                );
+                                                p.line(
+                                                    (rx + r.w - 0.5, ry + inset),
+                                                    (rx + r.w - 0.5, ry + r.h - inset),
+                                                    1.0,
+                                                    lo,
                                                 );
                                             }
 
-                                            // Readable 2-line or single-line typography.
-                                            let ink = contrasting_text_color(fill);
-                                            let name = tree.name(r.node_id);
-                                            if r.w >= 72.0 && r.h >= 36.0 {
-                                                let max_w = r.w - 12.0;
-                                                if !name.is_empty() {
+                                            // Readable 2-line or single-line typography (skip when dimmed).
+                                            if !is_dimmed {
+                                                let ink = contrasting_text_color(fill);
+                                                let name = tree.name(r.node_id);
+                                                if r.w >= 72.0 && r.h >= 36.0 {
+                                                    let max_w = r.w - 12.0;
+                                                    if !name.is_empty() {
+                                                        let fitted = fit_text(
+                                                            p,
+                                                            leaf_title_font,
+                                                            name,
+                                                            max_w,
+                                                        );
+                                                        if !fitted.is_empty() {
+                                                            p.text(
+                                                                leaf_title_font,
+                                                                (rx + 6.0, ry + 5.0),
+                                                                &fitted,
+                                                                ink.alpha(0.96),
+                                                            );
+                                                        }
+                                                    }
+                                                    let size_str =
+                                                        format_bytes(node.allocated_size);
+                                                    let fitted_sz = fit_text(
+                                                        p,
+                                                        leaf_size_font,
+                                                        &size_str,
+                                                        max_w,
+                                                    );
+                                                    if !fitted_sz.is_empty() {
+                                                        p.text(
+                                                            leaf_size_font,
+                                                            (rx + 6.0, ry + 20.5),
+                                                            &fitted_sz,
+                                                            ink.alpha(0.84),
+                                                        );
+                                                    }
+                                                } else if r.w >= 50.0
+                                                    && r.h >= 19.0
+                                                    && !name.is_empty()
+                                                {
+                                                    let max_w = r.w - 10.0;
                                                     let fitted = fit_text(
                                                         p,
-                                                        leaf_title_font,
+                                                        leaf_single_font,
                                                         name,
                                                         max_w,
                                                     );
                                                     if !fitted.is_empty() {
+                                                        let ty =
+                                                            ry + ((r.h - 14.0) * 0.5).max(2.0);
                                                         p.text(
-                                                            leaf_title_font,
-                                                            (rx + 6.0, ry + 5.0),
+                                                            leaf_single_font,
+                                                            (rx + 5.0, ty),
                                                             &fitted,
-                                                            ink.alpha(0.96),
+                                                            ink.alpha(0.95),
                                                         );
                                                     }
                                                 }
-                                                let size_str = format_bytes(
-                                                    tree.node(r.node_id).allocated_size,
-                                                );
-                                                let fitted_sz = fit_text(
-                                                    p,
-                                                    leaf_size_font,
-                                                    &size_str,
-                                                    max_w,
-                                                );
-                                                if !fitted_sz.is_empty() {
-                                                    p.text(
-                                                        leaf_size_font,
-                                                        (rx + 6.0, ry + 20.5),
-                                                        &fitted_sz,
-                                                        ink.alpha(0.80),
-                                                    );
-                                                }
-                                            } else if r.w >= 50.0 && r.h >= 19.0 && !name.is_empty()
-                                            {
-                                                let max_w = r.w - 10.0;
-                                                let fitted = fit_text(
-                                                    p,
-                                                    leaf_single_font,
-                                                    name,
-                                                    max_w,
-                                                );
-                                                if !fitted.is_empty() {
-                                                    let ty = ry + ((r.h - 14.0) * 0.5).max(2.0);
-                                                    p.text(
-                                                        leaf_single_font,
-                                                        (rx + 5.0, ty),
-                                                        &fitted,
-                                                        ink.alpha(0.95),
-                                                    );
-                                                }
                                             }
 
+                                            if is_ext_match {
+                                                ext_match_outlines.push((tile_rect, radius));
+                                            }
                                             if is_selected {
                                                 selected_outline = Some((tile_rect, radius));
                                             }
@@ -403,6 +425,12 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                                 hovered_outline = Some((tile_rect, radius));
                                             }
                                         }
+                                    }
+
+                                    // Crisp bright outlines for highlighted extension matches.
+                                    let match_stroke = Color::hex(0xffffff).alpha(0.92);
+                                    for (mr, rad) in ext_match_outlines {
+                                        stroke_rounded_rect(p, mr, rad, 1.5, match_stroke);
                                     }
 
                                     // Crisp 2px accent rounded outline for selected tile.

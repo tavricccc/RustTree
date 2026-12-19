@@ -40,9 +40,11 @@ impl App for RustTreeApp {
             self.state.start_scan(target, waker);
         }
 
-        // Poll background scan progress/completion.
-        // Only request continuous repaints while actively scanning (0% idle CPU).
-        if self.state.poll_scan() {
+        // Poll background scan progress/completion and active expand/collapse transitions.
+        // Only request continuous repaints while actively scanning or animating (0% idle CPU).
+        let scanning = self.state.poll_scan();
+        let animating = self.state.tick_animations();
+        if scanning || animating {
             ui.request_repaint();
         }
 
@@ -158,16 +160,16 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
             }
 
             if cfg!(windows) && !state.elevated {
-                let (_, hint_resp) = ui
-                    .row()
-                    .gap(4)
-                    .children_with_response(|ui| {
-                        ui.icon(IconName::Shield)
-                            .size(12)
-                            .text_color(theme.muted_foreground);
-                        ui.text(tr.admin_mft_hint).text_sm().muted();
-                    });
-                ui.tooltip(&hint_resp, tr.admin_mft_tooltip);
+                let elev_btn = ui
+                    .button(tr.admin_mft_hint)
+                    .ghost()
+                    .small()
+                    .icon(IconName::Shield)
+                    .response();
+                ui.tooltip(&elev_btn, tr.admin_mft_tooltip);
+                if elev_btn.clicked() && rusttree_core::try_relaunch_elevated() {
+                    std::process::exit(0);
+                }
             }
 
             let lang_btn = ui
@@ -188,6 +190,16 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
 }
 
 fn main() -> Result<(), cpui::Error> {
+    let no_elevate = std::env::args().any(|a| a == "--no-elevate");
+    if cfg!(windows)
+        && !no_elevate
+        && !rusttree_core::is_elevated()
+        && rusttree_core::try_relaunch_elevated()
+    {
+        return Ok(());
+    }
+    // User declined UAC or elevation failed: continue launching in standard mode.
+
     let light = Theme::light()
         .with_base_color(BaseColor::Zinc)
         .with_accent(Color::hex(0x2563eb))

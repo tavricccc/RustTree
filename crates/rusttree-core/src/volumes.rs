@@ -131,6 +131,68 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Attempts to relaunch the current executable with Administrator privileges via Windows UAC.
+/// Returns `true` if the elevated child process started (caller should exit), or `false` if the
+/// user declined UAC or elevation could not be started (caller should continue in standard mode).
+#[cfg(windows)]
+pub fn try_relaunch_elevated() -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+
+    let mut params = String::from("--no-elevate");
+    for arg in std::env::args().skip(1) {
+        if arg == "--no-elevate" {
+            continue;
+        }
+        params.push(' ');
+        if arg.contains(' ') || arg.contains('"') {
+            params.push('"');
+            params.push_str(&arg.replace('"', "\\\""));
+            params.push('"');
+        } else {
+            params.push_str(&arg);
+        }
+    }
+
+    let to_wide = |s: &OsStr| -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    };
+
+    let verb = to_wide(OsStr::new("runas"));
+    let file = to_wide(exe.as_os_str());
+    let args = to_wide(OsStr::new(&params));
+
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            args.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (ret as isize) > 32
+}
+
 #[cfg(not(windows))]
 pub fn list_volumes() -> Vec<VolumeInfo> {
     vec![VolumeInfo {
@@ -146,5 +208,10 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
 
 #[cfg(not(windows))]
 pub fn is_elevated() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn try_relaunch_elevated() -> bool {
     false
 }

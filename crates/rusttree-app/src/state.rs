@@ -4,13 +4,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use cpui::{Appearance, Color, Waker};
+use cpui::{Appearance, Color, Easing, Waker};
 use rusttree_core::{
     DiskTree, NodeId, ScanError, ScanOptions, ScanProgress, SortColumn, SortOrder, TreemapLayout,
     VolumeInfo,
 };
 
 use crate::i18n::Lang;
+
+pub const EXPAND_OPEN_SECS: f32 = 0.18;
+pub const EXPAND_CLOSE_SECS: f32 = 0.14;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExpandAnim {
+    pub parent: NodeId,
+    pub started_at: Instant,
+    pub opening: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -64,8 +74,12 @@ pub struct AppState {
     pub sort_col: SortColumn,
     pub sort_order: SortOrder,
     pub expanded: HashSet<NodeId>,
+    pub expand_anims: Vec<ExpandAnim>,
     pub visible_rows: Vec<VisibleRow>,
     pub largest_cache: Vec<NodeId>,
+
+    pub highlighted_ext: Option<u16>,
+    pub ext_panel_width: f32,
 
     pub selected_node: Option<NodeId>,
     pub hovered_treemap_node: Option<NodeId>,
@@ -112,8 +126,12 @@ impl AppState {
             sort_col: SortColumn::AllocatedSize,
             sort_order: SortOrder::Desc,
             expanded: HashSet::new(),
+            expand_anims: Vec::new(),
             visible_rows: Vec::new(),
             largest_cache: Vec::new(),
+
+            highlighted_ext: None,
+            ext_panel_width: 265.0,
 
             selected_node: None,
             hovered_treemap_node: None,
@@ -198,7 +216,9 @@ impl AppState {
                 Ok(tree) => {
                     let root = tree.root;
                     self.expanded.clear();
+                    self.expand_anims.clear();
                     self.expanded.insert(root);
+                    self.highlighted_ext = None;
                     self.selected_node = Some(root);
                     self.hovered_treemap_node = None;
                     self.treemap_root = Some(root);
@@ -274,10 +294,110 @@ impl AppState {
     }
 
     pub fn toggle_expand(&mut self, id: NodeId) {
-        if !self.expanded.remove(&id) {
+        if self.expanded.contains(&id) {
+            if self.is_closing(id) {
+                // Re-open if user clicked while it was closing.
+                self.expand_anims.retain(|a| a.parent != id);
+                self.expand_anims.push(ExpandAnim {
+                    parent: id,
+                    started_at: Instant::now(),
+                    opening: true,
+                });
+            } else {
+                // Keep rows visible during the close transition; tick_animations removes them.
+                self.expand_anims.retain(|a| a.parent != id);
+                self.expand_anims.push(ExpandAnim {
+                    parent: id,
+                    started_at: Instant::now(),
+                    opening: false,
+                });
+            }
+        } else {
             self.expanded.insert(id);
+            self.rebuild_visible_rows();
+            self.expand_anims.retain(|a| a.parent != id);
+            self.expand_anims.push(ExpandAnim {
+                parent: id,
+                started_at: Instant::now(),
+                opening: true,
+            });
         }
-        self.rebuild_visible_rows();
+    }
+
+    pub fn is_closing(&self, id: NodeId) -> bool {
+        self.expand_anims
+            .iter()
+            .any(|a| a.parent == id && !a.opening)
+    }
+
+    /// Advances expand/collapse animations. Returns `true` while any animation is active.
+    pub fn tick_animations(&mut self) -> bool {
+        if self.expand_anims.is_empty() {
+            return false;
+        }
+        let mut need_rebuild = false;
+        let expanded = &mut self.expanded;
+        self.expand_anims.retain(|anim| {
+            let dur = if anim.opening {
+                EXPAND_OPEN_SECS
+            } else {
+                EXPAND_CLOSE_SECS
+            };
+            if anim.started_at.elapsed().as_secs_f32() >= dur {
+                if !anim.opening {
+                    expanded.remove(&anim.parent);
+                    need_rebuild = true;
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if need_rebuild {
+            self.rebuild_visible_rows();
+        }
+        !self.expand_anims.is_empty()
+    }
+
+    /// Returns the eased visibility progress (0..=1) if any ancestor of `id` is currently animating.
+    pub fn row_anim_progress(&self, id: NodeId) -> Option<f32> {
+        if self.expand_anims.is_empty() {
+            return None;
+        }
+        let tree = self.tree.as_ref()?;
+        let mut cur = tree.node(id).parent;
+        let mut min_prog: Option<f32> = None;
+        let mut guard = 0usize;
+        while !cur.is_none() && cur.index() < tree.node_count() {
+            if let Some(anim) = self.expand_anims.iter().find(|a| a.parent == cur) {
+                let dur = if anim.opening {
+                    EXPAND_OPEN_SECS
+                } else {
+                    EXPAND_CLOSE_SECS
+                };
+                let t = (anim.started_at.elapsed().as_secs_f32() / dur).clamp(0.0, 1.0);
+                let eased = Easing::EaseOut.at(t);
+                let prog = if anim.opening { eased } else { 1.0 - eased };
+                min_prog = Some(min_prog.map_or(prog, |p| p.min(prog)));
+            }
+            if cur == tree.root {
+                break;
+            }
+            cur = tree.node(cur).parent;
+            guard += 1;
+            if guard > 256 {
+                break;
+            }
+        }
+        min_prog
+    }
+
+    pub fn toggle_highlighted_ext(&mut self, ext_id: u16) {
+        if self.highlighted_ext == Some(ext_id) {
+            self.highlighted_ext = None;
+        } else {
+            self.highlighted_ext = Some(ext_id);
+        }
     }
 
     pub fn zoom_treemap(&mut self, id: NodeId) {

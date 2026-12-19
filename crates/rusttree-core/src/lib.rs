@@ -11,7 +11,7 @@ use std::time::Instant;
 
 pub use tree::{DiskTree, ExtensionStat, FileNode, SortColumn, SortOrder};
 pub use treemap::{TreemapLayout, TreemapRect};
-pub use volumes::{VolumeInfo, is_elevated, list_volumes};
+pub use volumes::{VolumeInfo, is_elevated, list_volumes, try_relaunch_elevated};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u32);
