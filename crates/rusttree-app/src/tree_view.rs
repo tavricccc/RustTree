@@ -44,7 +44,6 @@ impl OptionalColumns {
 }
 
 pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
-    let theme = ui.theme();
     let lang = state.lang;
     let tr = lang.tr();
 
@@ -52,6 +51,8 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let mut actions = Actions::new();
 
     ui.column().fill().children(|ui| {
+        show_path_bar(ui, state, &mut actions);
+
         // Empty / scanning state when no tree is loaded yet.
         if state.tree.is_none() {
             card(ui, |ui| {
@@ -96,99 +97,6 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
             return;
         }
 
-        // Quiet 32px breadcrumb + inline summary + selection actions strip.
-        if let Some(tree) = &state.tree {
-            ui.row()
-                .w_fill()
-                .h(32)
-                .px(CONTENT_PX)
-                .gap(10)
-                .children(|ui| {
-                    if state.is_searching() {
-                        let results = &state.search_results;
-                        ui.text(lang.format_search_matches(results.items.len(), results.total))
-                            .text_sm()
-                            .font_medium()
-                            .text_color(theme.accent);
-                        if ui
-                            .button(tr.action_clear)
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
-                            .clicked()
-                        {
-                            actions.push(Action::ClearSearch);
-                        }
-                    } else {
-                        let current_root = state.treemap_root.unwrap_or(tree.root);
-                        let ancestors = tree.ancestors(current_root);
-                        let last = ancestors.len().saturating_sub(1);
-
-                        ui.breadcrumb().children(|bc| {
-                            for (i, &anc_id) in ancestors.iter().enumerate() {
-                                let label = display_node_name(tree, anc_id, lang);
-                                if i == last {
-                                    bc.current(label);
-                                } else if bc.item(label).clicked() {
-                                    actions.push(Action::Zoom(anc_id));
-                                }
-                            }
-                        });
-                    }
-
-                    ui.spacer();
-
-                    show_scan_summary(ui, state);
-
-                    // Zoom controls when zoomed into a subfolder.
-                    let current_root = state.treemap_root.unwrap_or(tree.root);
-                    if current_root != tree.root {
-                        ui.vertical_separator();
-                        if ui
-                            .button(tr.treemap_up)
-                            .ghost()
-                            .small()
-                            .icon(IconName::ArrowUp)
-                            .clicked()
-                        {
-                            actions.push(Action::ZoomUp);
-                        }
-                        if ui
-                            .button(tr.treemap_reset)
-                            .ghost()
-                            .small()
-                            .icon(IconName::RotateCcw)
-                            .clicked()
-                        {
-                            actions.push(Action::ZoomReset);
-                        }
-                    }
-
-                    // Subtle selection actions on the right.
-                    if state.selection.single().is_some() {
-                        ui.vertical_separator();
-                        let reveal = ui
-                            .button(tr.action_open)
-                            .ghost()
-                            .small()
-                            .icon(IconName::ExternalLink)
-                            .tooltip(tr.action_open_tip);
-                        if reveal.clicked() {
-                            actions.push(Action::Reveal);
-                        }
-                        let copy = ui
-                            .button(tr.action_copy)
-                            .ghost()
-                            .small()
-                            .icon(IconName::Copy)
-                            .tooltip(tr.action_copy_tip);
-                        if copy.clicked() {
-                            actions.push(Action::CopyPath);
-                        }
-                    }
-                });
-        }
-
         if state.is_searching() {
             card(ui, |ui| show_search_view(ui, state, &mut actions));
             return;
@@ -218,39 +126,66 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     apply(ui, state, actions);
 }
 
-/// One quiet line about the scan: files, time and, for a whole drive, its free space and the part
-/// of its used space that the scan could not see.
-fn show_scan_summary(ui: &mut Ui<'_>, state: &AppState) {
-    let Some(tree) = &state.tree else {
-        return;
-    };
-    let lang = state.lang;
-    let root = tree.node(tree.root);
-    let mut parts = vec![lang.format_scanned_files_summary(
-        &format_count(u64::from(root.file_count)),
-        tree.elapsed_ms as f64 / 1000.0,
-    )];
-    if let Some(volume) = state.scanned_volume() {
-        parts.push(lang.format_free_space(&format_bytes(volume.free_bytes)));
-        let missing = volume.used_bytes.saturating_sub(root.allocated_size);
-        // Less than this is the file system's own bookkeeping and changes while scanning.
-        if missing > volume.used_bytes / 100 {
-            parts.push(lang.format_uncounted(&format_bytes(missing)));
+/// The strip above the data: up one level and the path, or what a search found.
+fn show_path_bar(ui: &mut Ui<'_>, state: &mut AppState, actions: &mut Actions) {
+    let tr = state.lang.tr();
+    ui.row().w_fill().h(36).gap(6).children(|ui| {
+        if state.tree.is_some() && state.is_searching() {
+            let results = &state.search_results;
+            let accent = ui.theme().accent;
+            ui.row().pl(CONTENT_PX).children(|ui| {
+                ui.text(
+                    state
+                        .lang
+                        .format_search_matches(results.items.len(), results.total),
+                )
+                .text_sm()
+                .font_medium()
+                .text_color(accent);
+            });
+            if ui
+                .button(tr.action_clear)
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .clicked()
+            {
+                actions.push(Action::ClearSearch);
+            }
+            return;
         }
-    }
-    if tree.skipped_entries > 0 {
-        parts.push(lang.format_unreadable(&format_count(tree.skipped_entries)));
-    }
-    let explain = parts.len() > 1;
-    let text = ui
-        .text(parts.join(" · "))
-        .text_sm()
-        .muted()
-        .tabular_nums(true)
-        .response();
-    if explain {
-        ui.tooltip(&text, lang.tr().disk_totals_tip);
-    }
+
+        if ui
+            .button(tr.treemap_up)
+            .ghost()
+            .small()
+            .icon(IconName::ArrowUp)
+            .icon_only()
+            .tooltip(tr.treemap_up)
+            .disabled(!state.can_go_up())
+            .clicked()
+        {
+            actions.push(Action::Up);
+        }
+
+        if !state.editing_path {
+            state.path_input = state.shown_path();
+        }
+        let field = ui
+            .text_input(&mut state.path_input)
+            .small()
+            .w_fill()
+            .aria_label(tr.col_path)
+            .response();
+        // As in an address bar, the first click selects everything, ready to copy or replace.
+        if field.focused() && !state.editing_path {
+            ui.select_text(&field, 0..state.path_input.len());
+        }
+        state.editing_path = field.focused();
+        if field.submitted() {
+            actions.push(Action::GoTo(state.path_input.clone()));
+        }
+    });
 }
 
 fn show_tree_table(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {

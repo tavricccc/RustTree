@@ -42,8 +42,10 @@ fn item_commands(
     let tr = state.lang.tr();
     let node = tree.node(id);
 
-    command(ui, tr.menu_open, None, Action::Open, actions);
-    if !node.is_dir || id != tree.root {
+    if node.is_dir {
+        command(ui, tr.menu_open_folder, None, Action::Open, actions);
+    } else {
+        command(ui, tr.menu_open, None, Action::Open, actions);
         command(ui, tr.menu_reveal, None, Action::Reveal, actions);
     }
     command(ui, tr.menu_terminal, None, Action::OpenTerminal, actions);

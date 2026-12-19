@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -105,6 +105,10 @@ pub struct AppState {
     pub scan_status: ScanStatus,
     shared_scan: Option<Arc<Mutex<SharedScanState>>>,
 
+    /// Text of the path field. Follows [`AppState::shown_path`] unless it is being edited.
+    pub path_input: String,
+    pub editing_path: bool,
+
     pub active_tab: AppTab,
     pub search_query: String,
     last_search_query: String,
@@ -167,6 +171,9 @@ impl AppState {
             tree: None,
             scan_status: ScanStatus::Idle,
             shared_scan: None,
+
+            path_input: String::new(),
+            editing_path: false,
 
             active_tab: AppTab::Tree,
             search_query: String::new(),
@@ -309,15 +316,89 @@ impl AppState {
         self.run_search();
     }
 
-    /// The drive the current scan covers as a whole, if it does.
-    pub fn scanned_volume(&self) -> Option<&VolumeInfo> {
-        let root = self.tree.as_ref()?.root_path.to_string_lossy();
-        let root = root.trim_end_matches(['\\', '/']);
-        self.volumes.iter().find(|v| {
-            v.path
-                .trim_end_matches(['\\', '/'])
-                .eq_ignore_ascii_case(root)
+    /// The path the path field shows: what is selected, or what is or would be scanned.
+    pub fn shown_path(&self) -> String {
+        match (&self.scan_status, &self.tree) {
+            (ScanStatus::Scanning { target, .. }, _) => target.to_string_lossy().into_owned(),
+            (_, Some(tree)) => tree.full_path(self.selection.lead().unwrap_or(tree.root)),
+            _ => self.selected_target.clone(),
+        }
+    }
+
+    pub fn can_go_up(&self) -> bool {
+        self.tree.as_ref().is_some_and(|tree| {
+            let at_root = |id: Option<NodeId>| id.is_none_or(|id| id == tree.root);
+            !self.is_scanning() && !(at_root(self.selection.lead()) && at_root(self.treemap_root))
         })
+    }
+
+    /// Selects the folder above the shown path. The treemap follows once that is outside of it.
+    pub fn go_up(&mut self) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let above = match self.selection.lead() {
+            Some(id) if id != tree.root => tree.node(id).parent,
+            _ => tree.root,
+        };
+        self.show_in_treemap(above);
+        self.reveal(above);
+    }
+
+    /// Shows `text`, a path, in the current scan, or scans it if the scan does not cover it.
+    pub fn go_to(&mut self, text: &str, waker: Waker) {
+        let Some(path) = parse_path(text) else {
+            return;
+        };
+        let found = self
+            .tree
+            .as_ref()
+            .filter(|_| !self.is_scanning())
+            .and_then(|tree| Some((tree.find(&path)?, tree)));
+        if let Some((id, tree)) = found {
+            if tree.node(id).is_dir {
+                self.treemap_root = Some(id);
+                self.invalidate_treemap();
+                self.expanded.insert(id);
+            } else {
+                self.show_in_treemap(tree.node(id).parent);
+            }
+            self.active_tab = AppTab::Tree;
+            self.reveal(id);
+        } else if path.is_dir() {
+            self.scan_folder(path, waker);
+        } else if let Some(folder) = path.parent().filter(|_| path.is_file()) {
+            self.scan_folder(folder.to_path_buf(), waker);
+        } else {
+            self.set_notice(self.lang.tr().notice_no_path);
+            return;
+        }
+        self.path_input = self.shown_path();
+    }
+
+    /// Zooms the treemap out to `folder` if it shows only a part of it or something else.
+    fn show_in_treemap(&mut self, folder: NodeId) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        if !tree.is_within(folder, self.treemap_root.unwrap_or(tree.root)) {
+            self.treemap_root = Some(folder);
+            self.invalidate_treemap();
+        }
+    }
+
+    /// Selects `id` and brings it into view in the tree.
+    fn reveal(&mut self, id: NodeId) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        let above = tree.ancestors(id);
+        self.expand_anims.retain(|a| !above.contains(&a.parent));
+        self.expanded
+            .extend(above.into_iter().filter(|&folder| folder != id));
+        self.selection.set_only(id);
+        self.rebuild_visible_rows();
+        self.scroll_to = Some(id);
     }
 
     /// Items of the list on screen, top to bottom.
@@ -721,7 +802,22 @@ impl AppState {
     }
 }
 
+/// Reads a path as people and Explorer write it: maybe quoted, or a drive as `C:`.
+pub fn parse_path(text: &str) -> Option<PathBuf> {
+    // Explorer passes a drive as `"C:\"`, whose last quote then reads as part of the path.
+    let path = text.trim().trim_matches('"').trim();
+    if path.is_empty() {
+        return None;
+    }
+    let path = if path.ends_with(':') {
+        PathBuf::from(format!("{path}\\"))
+    } else {
+        PathBuf::from(path)
+    };
+    Some(std::path::absolute(&path).unwrap_or(path))
+}
+
 /// Whether nothing is left at `path`. A path that cannot be checked counts as still there.
-fn is_gone(path: &std::path::Path) -> bool {
+fn is_gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }

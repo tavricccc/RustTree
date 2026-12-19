@@ -894,4 +894,15 @@ mod tests {
         assert!(plain.allocated_size >= 5000 && plain.allocated_size.is_multiple_of(512));
         std::fs::remove_dir_all(&folder).unwrap();
     }
+
+    #[test]
+    fn paths_lead_to_items_in_the_scan() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let tree = scan_path(folder, ScanOptions::default(), |_| {}).unwrap();
+        assert_eq!(tree.find(folder), Some(tree.root));
+        let file = tree.find(&folder.join("SRC").join("Lib.rs")).unwrap();
+        assert_eq!(tree.name(file), "lib.rs");
+        assert_eq!(tree.find(&folder.join("missing")), None);
+        assert_eq!(tree.find(folder.parent().unwrap()), None);
+    }
 }

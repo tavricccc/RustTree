@@ -137,8 +137,9 @@ pub fn is_elevated() -> bool {
 /// Attempts to relaunch the current executable with Administrator privileges via Windows UAC.
 /// Returns `true` if the elevated child process started (caller should exit), or `false` if the
 /// user declined UAC or elevation could not be started (caller should continue in standard mode).
+/// The new process opens `folder` or, without one, what this process was started with.
 #[cfg(windows)]
-pub fn try_relaunch_elevated() -> bool {
+pub fn try_relaunch_elevated(folder: Option<&std::path::Path>) -> bool {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
@@ -161,10 +162,14 @@ pub fn try_relaunch_elevated() -> bool {
     };
 
     let mut params = String::from("--no-elevate");
-    for arg in std::env::args().skip(1) {
-        if arg == "--no-elevate" {
-            continue;
-        }
+    let args: Vec<String> = match folder {
+        Some(folder) => vec![folder.to_string_lossy().into_owned()],
+        None => std::env::args()
+            .skip(1)
+            .filter(|arg| arg != "--no-elevate")
+            .collect(),
+    };
+    for arg in args {
         params.push(' ');
         params.push_str(&quote_argument(&arg));
     }
@@ -235,7 +240,7 @@ pub fn is_elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn try_relaunch_elevated() -> bool {
+pub fn try_relaunch_elevated(_folder: Option<&std::path::Path>) -> bool {
     false
 }
 

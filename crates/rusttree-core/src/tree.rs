@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use crate::{NodeId, ScanEngine};
 
@@ -222,6 +223,26 @@ impl DiskTree {
             out.push_str(part);
         }
         out
+    }
+
+    /// The item at `path`, ignoring case as Windows does, if the scan covers it.
+    pub fn find(&self, path: &Path) -> Option<NodeId> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let fold = |part: &OsStr| part.to_string_lossy().to_lowercase();
+        let mut parts = path.components();
+        for part in self.root_path.components() {
+            if fold(part.as_os_str()) != fold(parts.next()?.as_os_str()) {
+                return None;
+            }
+        }
+        parts.try_fold(self.root, |at, part| {
+            let name = fold(part.as_os_str());
+            self.children(at)
+                .into_iter()
+                .find(|&child| self.name(child).to_lowercase() == name)
+        })
     }
 
     pub fn extension(&self, id: NodeId) -> &str {

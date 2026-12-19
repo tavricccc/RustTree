@@ -1,5 +1,5 @@
 use cpui::{Appearance, Locale};
-use rusttree_core::{CleanupKind, FileCategory, ScanEngine, ScanPhase, format_count};
+use rusttree_core::{CleanupKind, FileCategory, ScanPhase, format_count};
 
 use crate::filter::{MinSize, Untouched};
 
@@ -46,15 +46,6 @@ impl Lang {
         }
     }
 
-    pub fn engine_label(self, engine: ScanEngine) -> &'static str {
-        match (self, engine) {
-            (Lang::ZhTw, ScanEngine::NtfsMft) => "NTFS MFT",
-            (Lang::ZhTw, ScanEngine::ParallelWalk) => "標準模式",
-            (Lang::En, ScanEngine::NtfsMft) => "NTFS MFT",
-            (Lang::En, ScanEngine::ParallelWalk) => "Standard",
-        }
-    }
-
     pub fn category_label(self, category: FileCategory) -> &'static str {
         match (self, category) {
             (Lang::ZhTw, FileCategory::Program) => "程式",
@@ -74,12 +65,12 @@ impl Lang {
 
     pub fn phase_label(self, phase: ScanPhase) -> &'static str {
         match (self, phase) {
-            (Lang::ZhTw, ScanPhase::ReadingMft) => "讀取 NTFS MFT…",
+            (Lang::ZhTw, ScanPhase::ReadingMft) => "讀取磁碟索引…",
             (Lang::ZhTw, ScanPhase::BuildingTree) => "建立目錄樹…",
             (Lang::ZhTw, ScanPhase::Walking) => "掃描檔案系統…",
             (Lang::ZhTw, ScanPhase::Aggregating) => "計算空間大小…",
             (Lang::ZhTw, ScanPhase::Done) => "完成",
-            (Lang::En, ScanPhase::ReadingMft) => "Reading NTFS MFT…",
+            (Lang::En, ScanPhase::ReadingMft) => "Reading disk index…",
             (Lang::En, ScanPhase::BuildingTree) => "Building directory tree…",
             (Lang::En, ScanPhase::Walking) => "Scanning filesystem…",
             (Lang::En, ScanPhase::Aggregating) => "Aggregating sizes…",
@@ -105,10 +96,10 @@ impl Lang {
         }
     }
 
-    pub fn format_scanning_target(self, target: &str, elapsed: f32) -> String {
+    pub fn format_scanning_target(self, target: &str) -> String {
         match self {
-            Lang::ZhTw => format!("正在掃描 {target}… ({elapsed:.1}s)"),
-            Lang::En => format!("Scanning {target}… ({elapsed:.1}s)"),
+            Lang::ZhTw => format!("正在掃描 {target}…"),
+            Lang::En => format!("Scanning {target}…"),
         }
     }
 
@@ -118,23 +109,15 @@ impl Lang {
         files: &str,
         dirs: &str,
         bytes: &str,
-        elapsed: f32,
     ) -> String {
         let phase_str = self.phase_label(phase);
         match self {
             Lang::ZhTw => {
-                format!("{phase_str} · {files} 個檔案 · {dirs} 個資料夾 · {bytes} ({elapsed:.1}s)")
+                format!("{phase_str} · {files} 個檔案 · {dirs} 個資料夾 · {bytes}")
             }
             Lang::En => {
-                format!("{phase_str} · {files} files · {dirs} folders · {bytes} ({elapsed:.1}s)")
+                format!("{phase_str} · {files} files · {dirs} folders · {bytes}")
             }
-        }
-    }
-
-    pub fn format_scanned_files_summary(self, files: &str, secs: f64) -> String {
-        match self {
-            Lang::ZhTw => format!("{files} 個檔案 · {secs:.2}s"),
-            Lang::En => format!("{files} files · {secs:.2}s"),
         }
     }
 
@@ -195,27 +178,6 @@ impl Lang {
             (Lang::En, CleanupKind::PackageCache) => "Package cache",
             (Lang::En, CleanupKind::Dependencies) => "Dependencies",
             (Lang::En, CleanupKind::BuildOutput) => "Build output",
-        }
-    }
-
-    pub fn format_free_space(self, size: &str) -> String {
-        match self {
-            Lang::ZhTw => format!("可用 {size}"),
-            Lang::En => format!("{size} free"),
-        }
-    }
-
-    pub fn format_uncounted(self, size: &str) -> String {
-        match self {
-            Lang::ZhTw => format!("未計入 {size}"),
-            Lang::En => format!("{size} not counted"),
-        }
-    }
-
-    pub fn format_unreadable(self, count: &str) -> String {
-        match self {
-            Lang::ZhTw => format!("{count} 項無法讀取"),
-            Lang::En => format!("{count} unreadable"),
         }
     }
 
@@ -318,12 +280,9 @@ pub struct Strings {
     pub col_path: &'static str,
     pub col_kind: &'static str,
 
-    pub action_open: &'static str,
-    pub action_open_tip: &'static str,
-    pub action_copy: &'static str,
-    pub action_copy_tip: &'static str,
     pub action_clear: &'static str,
     pub menu_open: &'static str,
+    pub menu_open_folder: &'static str,
     pub menu_reveal: &'static str,
     pub menu_terminal: &'static str,
 
@@ -336,7 +295,6 @@ pub struct Strings {
     pub menu_trash: &'static str,
 
     pub treemap_up: &'static str,
-    pub treemap_reset: &'static str,
 
     pub empty_title: &'static str,
     pub empty_desc: &'static str,
@@ -346,7 +304,6 @@ pub struct Strings {
     pub no_files_found: &'static str,
     pub no_matching_files: &'static str,
     pub no_cleanup: &'static str,
-    pub disk_totals_tip: &'static str,
     pub no_ext: &'static str,
     pub unnamed: &'static str,
     pub zoomed_badge: &'static str,
@@ -358,8 +315,8 @@ pub struct Strings {
     pub notice_trash_busy: &'static str,
     pub trash_confirm: &'static str,
     pub notice_cancelled: &'static str,
-    pub admin_mft_hint: &'static str,
-    pub admin_mft_tooltip: &'static str,
+    pub notice_no_path: &'static str,
+    pub admin_tip: &'static str,
     pub ext_sidebar_title: &'static str,
     pub ext_sidebar_empty: &'static str,
 }
@@ -398,12 +355,9 @@ const ZH_TW: Strings = Strings {
     col_path: "路徑",
     col_kind: "種類",
 
-    action_open: "開啟",
-    action_open_tip: "在檔案總管中開啟",
-    action_copy: "複製",
-    action_copy_tip: "複製完整路徑",
     action_clear: "清除",
     menu_open: "開啟",
+    menu_open_folder: "在檔案總管中開啟",
     menu_reveal: "在檔案總管中顯示",
     menu_terminal: "在終端機中開啟",
 
@@ -416,7 +370,6 @@ const ZH_TW: Strings = Strings {
     menu_trash: "移到資源回收筒",
 
     treemap_up: "上一層",
-    treemap_reset: "重設",
 
     empty_title: "分析硬碟空間分佈",
     empty_desc: "從上方選擇硬碟或資料夾開始掃描，也可以在檔案總管的資料夾上按右鍵，選「用 RustTree 分析」。",
@@ -426,7 +379,6 @@ const ZH_TW: Strings = Strings {
     no_files_found: "找不到檔案",
     no_matching_files: "找不到符合的項目",
     no_cleanup: "沒有可以清理的項目",
-    disk_totals_tip: "未計入的空間多半是系統保留區、還原點，或沒有權限讀取的檔案",
     no_ext: "（無副檔名）",
     unnamed: "（未命名）",
     zoomed_badge: "檢視中",
@@ -438,8 +390,8 @@ const ZH_TW: Strings = Strings {
     notice_trash_busy: "正在移動到資源回收筒，請稍候",
     trash_confirm: "移到資源回收筒",
     notice_cancelled: "已取消掃描",
-    admin_mft_hint: "管理員啟用 MFT",
-    admin_mft_tooltip: "以系統管理員重新啟動以啟用 NTFS MFT 極速掃描",
+    notice_no_path: "找不到這個路徑",
+    admin_tip: "以系統管理員身分執行，掃描會更快",
     ext_sidebar_title: "副檔名",
     ext_sidebar_empty: "無副檔名資料",
 };
@@ -478,12 +430,9 @@ const EN: Strings = Strings {
     col_path: "Path",
     col_kind: "Kind",
 
-    action_open: "Open",
-    action_open_tip: "Reveal in File Explorer",
-    action_copy: "Copy",
-    action_copy_tip: "Copy full path to clipboard",
     action_clear: "Clear",
     menu_open: "Open",
+    menu_open_folder: "Open in Explorer",
     menu_reveal: "Show in Explorer",
     menu_terminal: "Open in Terminal",
 
@@ -496,7 +445,6 @@ const EN: Strings = Strings {
     menu_trash: "Move to Recycle Bin",
 
     treemap_up: "Up",
-    treemap_reset: "Reset",
 
     empty_title: "Analyze Disk Space",
     empty_desc: "Pick a drive or folder above to scan, or right-click a folder in Explorer and choose “Analyze with RustTree”.",
@@ -506,7 +454,6 @@ const EN: Strings = Strings {
     no_files_found: "No files found",
     no_matching_files: "No matching items",
     no_cleanup: "Nothing to clean up",
-    disk_totals_tip: "Space not counted is mostly reserved by the system, restore points, or files you may not read",
     no_ext: "(no ext)",
     unnamed: "(unnamed)",
     zoomed_badge: "Zoomed",
@@ -518,8 +465,8 @@ const EN: Strings = Strings {
     notice_trash_busy: "Still moving items to the Recycle Bin",
     trash_confirm: "Move to Recycle Bin",
     notice_cancelled: "Scan cancelled",
-    admin_mft_hint: "Elevate for MFT",
-    admin_mft_tooltip: "Relaunch as Administrator to enable instant NTFS MFT scanning",
+    notice_no_path: "This path does not exist",
+    admin_tip: "Run as administrator for faster scans",
     ext_sidebar_title: "Extensions",
     ext_sidebar_empty: "No extensions",
 };

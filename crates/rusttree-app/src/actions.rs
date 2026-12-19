@@ -19,7 +19,10 @@ pub enum Action {
     ToggleExpand(NodeId),
     Zoom(NodeId),
     ZoomUp,
-    ZoomReset,
+    /// To the folder above the path in the path field.
+    Up,
+    /// To a path typed or pasted into the path field.
+    GoTo(String),
     SortBy(SortColumn),
     HighlightExt(u16),
     ClearHighlight,
@@ -48,10 +51,10 @@ pub fn apply(ui: &mut Ui<'_>, state: &mut AppState, actions: Actions) {
             Action::ToggleExpand(id) => state.toggle_expand(id),
             Action::Zoom(id) => state.zoom_treemap(id),
             Action::ZoomUp => state.zoom_treemap_up(),
-            Action::ZoomReset => {
-                if let Some(root) = state.tree.as_ref().map(|tree| tree.root) {
-                    state.zoom_treemap(root);
-                }
+            Action::Up => state.go_up(),
+            Action::GoTo(path) => {
+                let waker = ui.waker();
+                state.go_to(&path, waker);
             }
             Action::SortBy(col) => state.set_sort(col),
             Action::HighlightExt(ext) => state.toggle_highlighted_ext(ext),

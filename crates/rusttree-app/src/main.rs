@@ -110,23 +110,18 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
                 .truncate()
                 .w_fill();
         } else if let ScanStatus::Scanning {
-            progress,
-            started_at,
-            target,
-            ..
+            progress, target, ..
         } = &state.scan_status
         {
-            let elapsed = started_at.elapsed().as_secs_f32();
             let line = if let Some(p) = progress {
                 lang.format_scan_progress(
                     p.phase,
                     &format_count(p.files_scanned),
                     &format_count(p.dirs_scanned),
                     &format_bytes(p.bytes_scanned),
-                    elapsed,
                 )
             } else {
-                lang.format_scanning_target(&target.display().to_string(), elapsed)
+                lang.format_scanning_target(&target.display().to_string())
             };
             ui.text(line)
                 .text_sm()
@@ -155,57 +150,48 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
                 .tabular_nums(true)
                 .w_fill();
         } else if let Some(tree) = &state.tree {
-            let focus_id = state.hovered_treemap_node.or(state.selection.lead());
-            if let Some(id) = focus_id
-                && id.index() < tree.node_count()
-            {
-                let node = tree.node(id);
-                let root_alloc = tree.node(tree.root).allocated_size.max(1) as f64;
-                let pct = (node.allocated_size as f64 / root_alloc * 100.0).clamp(0.0, 100.0);
+            // The path field already shows where the selected item is.
+            let hovered = state.hovered_treemap_node;
+            if let Some(id) = hovered {
                 ui.text(tree.full_path(id)).text_sm().muted().truncate();
                 ui.text("·").text_sm().muted();
-                ui.text(format_bytes(node.allocated_size))
-                    .text_sm()
-                    .font_medium()
-                    .tabular_nums(true);
-                ui.text(format_args!("({pct:.1}%)"))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true);
-                ui.spacer();
-            } else {
-                let root_node = tree.node(tree.root);
-                ui.text(tree.root_path.to_string_lossy())
-                    .text_sm()
-                    .muted()
-                    .truncate();
-                ui.text("·").text_sm().muted();
-                ui.text(format_bytes(root_node.allocated_size))
-                    .text_sm()
-                    .font_medium()
-                    .tabular_nums(true);
-                ui.text("(100.0%)").text_sm().muted().tabular_nums(true);
-                ui.spacer();
             }
+            let id = hovered.or(state.selection.lead()).unwrap_or(tree.root);
+            let size = tree.node(id).allocated_size;
+            let whole = tree.node(tree.root).allocated_size.max(1);
+            let pct = (size as f64 / whole as f64 * 100.0).clamp(0.0, 100.0);
+            ui.text(format_bytes(size))
+                .text_sm()
+                .font_medium()
+                .tabular_nums(true);
+            ui.text(format_args!("({pct:.1}%)"))
+                .text_sm()
+                .muted()
+                .tabular_nums(true);
+            ui.spacer();
         } else {
             ui.text(tr.status_idle).text_sm().muted().w_fill();
         }
 
-        // Right: subtle engine indicator, quiet Windows admin hint, and 繁中 / EN toggle.
-        if let Some(tree) = &state.tree {
-            ui.text(lang.engine_label(tree.engine)).text_sm().muted();
-        }
-
+        // Right: what is lost without administrator rights, and the 繁中 / EN toggle.
         if cfg!(windows) && !state.elevated {
-            let elev_btn = ui
-                .button(tr.admin_mft_hint)
-                .ghost()
-                .small()
-                .icon(IconName::Shield)
-                .response();
-            ui.tooltip(&elev_btn, tr.admin_mft_tooltip);
-            if elev_btn.clicked() && rusttree_core::try_relaunch_elevated() {
-                std::process::exit(0);
+            let mut warning = theme;
+            warning.foreground = theme.warning;
+            let restart = ui.with_theme(warning, |ui| {
+                ui.button(tr.admin_tip)
+                    .ghost()
+                    .small()
+                    .icon(IconName::Warning)
+                    .icon_only()
+                    .tooltip(tr.admin_tip)
+                    .clicked()
+            });
+            if restart {
+                let open = state.tree.is_some() || state.is_scanning();
+                let folder = open.then(|| PathBuf::from(&state.selected_target));
+                if rusttree_core::try_relaunch_elevated(folder.as_deref()) {
+                    std::process::exit(0);
+                }
             }
         }
 
@@ -225,16 +211,7 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
 /// The folder to scan from the command line, as the Explorer menu passes it.
 fn folder_argument(args: impl Iterator<Item = String>) -> Option<PathBuf> {
     let arg = args.into_iter().find(|arg| !arg.starts_with("--"))?;
-    // Explorer writes a drive as `"C:\"`, whose last quote then reads as part of the path.
-    let path = arg.trim_matches('"');
-    if path.is_empty() {
-        return None;
-    }
-    Some(if path.ends_with(':') {
-        PathBuf::from(format!("{path}\\"))
-    } else {
-        PathBuf::from(path)
-    })
+    state::parse_path(&arg)
 }
 
 fn main() -> Result<(), cpui::Error> {
@@ -242,7 +219,7 @@ fn main() -> Result<(), cpui::Error> {
     if cfg!(windows)
         && !no_elevate
         && !rusttree_core::is_elevated()
-        && rusttree_core::try_relaunch_elevated()
+        && rusttree_core::try_relaunch_elevated(None)
     {
         return Ok(());
     }
@@ -388,7 +365,7 @@ mod interaction_tests {
 
         /// Clicks the middle of row `row` of the tree table.
         fn click_row(&mut self, row: usize, shift: bool, ctrl: bool) {
-            self.ctx.input.pointer = Some((300.0, 46.0 + 32.0 + 34.0 + 30.0 * row as f32 + 15.0));
+            self.ctx.input.pointer = Some((300.0, 46.0 + 36.0 + 34.0 + 30.0 * row as f32 + 15.0));
             self.frame();
             (self.ctx.input.pressed, self.ctx.input.down) = (true, true);
             self.frame();
@@ -489,6 +466,78 @@ mod interaction_tests {
         d.press(Shortcut::command('a'));
         assert_eq!(d.app.state.selection.lead(), before);
         assert!(d.app.state.trash_request.is_empty());
+    }
+
+    /// Clicks the path field.
+    fn click_path(d: &mut Driver) {
+        d.ctx.input.pointer = Some((600.0, 46.0 + 18.0));
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (true, true);
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (false, false);
+        d.ctx.input.released = true;
+        d.frame();
+        d.ctx.input.released = false;
+        d.frame();
+    }
+
+    #[test]
+    fn the_path_field_copies_and_goes_to_a_path() {
+        let mut d = Driver::new();
+        let root = d.app.state.shown_path();
+        click_path(&mut d);
+        let copied = d.press(Shortcut::command('c')).clipboard;
+        assert_eq!(copied.as_deref(), Some(root.as_str()));
+
+        // Typing replaces the selected path.
+        let file = std::path::Path::new(&root).join("src").join("main.rs");
+        d.ctx.input.text.push_str(&file.to_string_lossy());
+        d.frame();
+        d.press(Shortcut::new(Key::Enter));
+        let state = &d.app.state;
+        let tree = state.tree.as_ref().unwrap();
+        let id = state.selection.single().unwrap();
+        assert_eq!(tree.name(id), "main.rs");
+        assert!(state.visible_rows.iter().any(|row| row.node_id == id));
+        assert!(!state.is_scanning(), "already in this scan");
+
+        // A path that does not exist changes nothing but says so.
+        click_path(&mut d);
+        d.press(Shortcut::command('a'));
+        d.ctx.input.text.push_str(r"Q:\no\such folder");
+        d.frame();
+        d.press(Shortcut::new(Key::Enter));
+        assert_eq!(d.app.state.selection.single(), Some(id));
+        assert!(!d.app.state.is_scanning());
+        assert!(d.app.state.status_notice.is_some());
+
+        // Left without Enter, the field shows the selected item again.
+        d.click_row(0, false, false);
+        assert_eq!(d.app.state.path_input, root);
+    }
+
+    #[test]
+    fn up_leads_back_to_the_scanned_folder() {
+        let mut d = Driver::new();
+        let root = d.row(0);
+        assert!(!d.app.state.can_go_up());
+        let src = std::path::Path::new(&d.app.state.shown_path()).join("src");
+        click_path(&mut d);
+        d.ctx.input.text.push_str(&src.to_string_lossy());
+        d.frame();
+        d.press(Shortcut::new(Key::Enter));
+        assert_ne!(d.app.state.treemap_root, Some(root));
+
+        d.ctx.input.pointer = Some((22.0, 46.0 + 18.0));
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (true, true);
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (false, false);
+        d.ctx.input.released = true;
+        d.frame();
+        assert_eq!(d.app.state.selection.single(), Some(root));
+        assert_eq!(d.app.state.treemap_root, Some(root));
+        assert!(!d.app.state.can_go_up());
     }
 
     #[test]
