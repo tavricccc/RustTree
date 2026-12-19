@@ -517,6 +517,69 @@ mod interaction_tests {
     }
 
     #[test]
+    fn the_list_the_path_and_the_treemap_stay_together() {
+        let mut d = Driver::new();
+        let root = d.row(0);
+        let at = |d: &Driver, dir: bool| {
+            let tree = d.app.state.tree.as_ref().unwrap();
+            let rows = &d.app.state.visible_rows;
+            rows.iter()
+                .position(|row| row.depth == 1 && tree.node(row.node_id).is_dir == dir)
+                .unwrap()
+        };
+        let (folder_row, file_row) = (at(&d, true), at(&d, false));
+        let (folder, file) = (d.row(folder_row), d.row(file_row));
+        let path = |d: &Driver, id| d.app.state.tree.as_ref().unwrap().full_path(id);
+
+        d.click_row(folder_row, false, false);
+        assert_eq!(d.app.state.treemap_root, Some(folder));
+        assert_eq!(d.app.state.path_input, path(&d, folder));
+        d.click_row(file_row, false, false);
+        assert_eq!(d.app.state.treemap_root, Some(root));
+        assert_eq!(d.app.state.path_input, path(&d, file));
+
+        // Several items: the treemap stays, and the path is the folder it shows.
+        d.click_row(folder_row, false, true);
+        assert_eq!(d.app.state.selection.len(), 2);
+        assert_eq!(d.app.state.treemap_root, Some(root));
+        assert_eq!(d.app.state.path_input, path(&d, root));
+
+        // A click in the treemap leaves it in place and finds the item in the tree.
+        let deep = |r: &&rusttree_core::TreemapRect| {
+            let tree = d.app.state.tree.as_ref().unwrap();
+            r.other_count == 0
+                && !r.is_container
+                && r.w > 4.0
+                && r.h > 4.0
+                && tree.node(r.node_id).parent != root
+        };
+        let tile = d.app.state.treemap_layout.rects.iter().find(deep);
+        let tile = tile.expect("a tile inside a folder").node_id;
+        let mut pointer = None;
+        'search: for y in (460..800).step_by(3) {
+            for x in (16..1260).step_by(6) {
+                d.ctx.input.pointer = Some((x as f32, y as f32));
+                d.frame();
+                if d.app.state.hovered_treemap_node == Some(tile) {
+                    pointer = d.ctx.input.pointer;
+                    break 'search;
+                }
+            }
+        }
+        assert!(pointer.is_some());
+        (d.ctx.input.pressed, d.ctx.input.down) = (true, true);
+        d.frame();
+        (d.ctx.input.pressed, d.ctx.input.down) = (false, false);
+        d.ctx.input.released = true;
+        d.frame();
+        d.frame();
+        let state = &d.app.state;
+        assert_eq!(state.selection.single(), Some(tile));
+        assert_eq!(state.treemap_root, Some(root));
+        assert!(state.visible_rows.iter().any(|row| row.node_id == tile));
+    }
+
+    #[test]
     fn up_leads_back_to_the_scanned_folder() {
         let mut d = Driver::new();
         let root = d.row(0);

@@ -15,7 +15,10 @@ const TRASH_DIALOG: &str = "trash";
 /// borrowed for drawing and carried out afterwards by [`apply`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Selects in a list; the treemap follows.
     Select(NodeId, SelectMode),
+    /// Selects in the treemap, which stays; the tree follows.
+    SelectTile(NodeId, SelectMode),
     ToggleExpand(NodeId),
     Zoom(NodeId),
     ZoomUp,
@@ -44,12 +47,18 @@ pub fn apply(ui: &mut Ui<'_>, state: &mut AppState, actions: Actions) {
     for action in actions {
         match action {
             Action::Select(id, mode) => {
-                let mut selection = std::mem::take(&mut state.selection);
-                selection.click(id, mode, || state.listed_items());
-                state.selection = selection;
+                select(state, id, mode);
+                state.follow_selection();
+            }
+            Action::SelectTile(id, mode) => {
+                select(state, id, mode);
+                if let Some(id) = state.selection.single() {
+                    state.reveal(id);
+                    ui.request_repaint();
+                }
             }
             Action::ToggleExpand(id) => state.toggle_expand(id),
-            Action::Zoom(id) => state.zoom_treemap(id),
+            Action::Zoom(id) => state.go_to_item(id),
             Action::ZoomUp => state.zoom_treemap_up(),
             Action::Up => state.go_up(),
             Action::GoTo(path) => {
@@ -75,6 +84,12 @@ pub fn apply(ui: &mut Ui<'_>, state: &mut AppState, actions: Actions) {
             Action::Trash => request_trash(ui, state),
         }
     }
+}
+
+fn select(state: &mut AppState, id: NodeId, mode: SelectMode) {
+    let mut selection = std::mem::take(&mut state.selection);
+    selection.click(id, mode, || state.listed_items());
+    state.selection = selection;
 }
 
 fn with_single_path(state: &AppState, act: impl FnOnce(&str, bool)) {

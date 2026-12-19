@@ -316,33 +316,39 @@ impl AppState {
         self.run_search();
     }
 
-    /// The path the path field shows: what is selected, or what is or would be scanned.
+    /// The path the path field shows: where the user is, or what is or would be scanned.
     pub fn shown_path(&self) -> String {
         match (&self.scan_status, &self.tree) {
             (ScanStatus::Scanning { target, .. }, _) => target.to_string_lossy().into_owned(),
-            (_, Some(tree)) => tree.full_path(self.selection.lead().unwrap_or(tree.root)),
+            (_, Some(tree)) => tree.full_path(self.current_item(tree)),
             _ => self.selected_target.clone(),
         }
     }
 
-    pub fn can_go_up(&self) -> bool {
-        self.tree.as_ref().is_some_and(|tree| {
-            let at_root = |id: Option<NodeId>| id.is_none_or(|id| id == tree.root);
-            !self.is_scanning() && !(at_root(self.selection.lead()) && at_root(self.treemap_root))
-        })
+    /// The selected item, or with several the folder in the treemap.
+    fn current_item(&self, tree: &DiskTree) -> NodeId {
+        self.selection
+            .single()
+            .or(self.treemap_root)
+            .unwrap_or(tree.root)
     }
 
-    /// Selects the folder above the shown path. The treemap follows once that is outside of it.
+    pub fn can_go_up(&self) -> bool {
+        !self.is_scanning()
+            && self
+                .tree
+                .as_ref()
+                .is_some_and(|tree| self.current_item(tree) != tree.root)
+    }
+
+    /// Goes to the folder above the shown path.
     pub fn go_up(&mut self) {
-        let Some(tree) = &self.tree else {
-            return;
-        };
-        let above = match self.selection.lead() {
-            Some(id) if id != tree.root => tree.node(id).parent,
-            _ => tree.root,
-        };
-        self.show_in_treemap(above);
-        self.reveal(above);
+        if let Some(tree) = &self.tree {
+            let current = self.current_item(tree);
+            if current != tree.root {
+                self.go_to_item(tree.node(current).parent);
+            }
+        }
     }
 
     /// Shows `text`, a path, in the current scan, or scans it if the scan does not cover it.
@@ -357,14 +363,10 @@ impl AppState {
             .and_then(|tree| Some((tree.find(&path)?, tree)));
         if let Some((id, tree)) = found {
             if tree.node(id).is_dir {
-                self.treemap_root = Some(id);
-                self.invalidate_treemap();
                 self.expanded.insert(id);
-            } else {
-                self.show_in_treemap(tree.node(id).parent);
             }
             self.active_tab = AppTab::Tree;
-            self.reveal(id);
+            self.go_to_item(id);
         } else if path.is_dir() {
             self.scan_folder(path, waker);
         } else if let Some(folder) = path.parent().filter(|_| path.is_file()) {
@@ -376,19 +378,28 @@ impl AppState {
         self.path_input = self.shown_path();
     }
 
-    /// Zooms the treemap out to `folder` if it shows only a part of it or something else.
-    fn show_in_treemap(&mut self, folder: NodeId) {
-        let Some(tree) = &self.tree else {
+    /// Selects `id` in the list and shows its folder in the treemap.
+    pub fn go_to_item(&mut self, id: NodeId) {
+        self.reveal(id);
+        self.follow_selection();
+    }
+
+    /// Moves the treemap to the selected folder, or to the one the selected file is in.
+    /// It stays where it is while several items are selected.
+    pub fn follow_selection(&mut self) {
+        let (Some(tree), Some(id)) = (&self.tree, self.selection.single()) else {
             return;
         };
-        if !tree.is_within(folder, self.treemap_root.unwrap_or(tree.root)) {
+        let node = tree.node(id);
+        let folder = if node.is_dir { id } else { node.parent };
+        if self.treemap_root != Some(folder) {
             self.treemap_root = Some(folder);
             self.invalidate_treemap();
         }
     }
 
     /// Selects `id` and brings it into view in the tree.
-    fn reveal(&mut self, id: NodeId) {
+    pub fn reveal(&mut self, id: NodeId) {
         let Some(tree) = &self.tree else {
             return;
         };
@@ -685,32 +696,11 @@ impl AppState {
         }
     }
 
-    pub fn zoom_treemap(&mut self, id: NodeId) {
-        let Some(tree) = &self.tree else {
-            return;
-        };
-        if tree.node(id).is_dir {
-            self.treemap_root = Some(id);
-            self.selection.set_only(id);
-            self.invalidate_treemap();
-        }
-    }
-
     pub fn zoom_treemap_up(&mut self) {
-        let Some(tree) = &self.tree else {
-            return;
-        };
-        let Some(current) = self.treemap_root else {
-            return;
-        };
-        if current == tree.root {
-            return;
-        }
-        let parent = tree.node(current).parent;
-        if !parent.is_none() {
-            self.treemap_root = Some(parent);
-            self.selection.set_only(parent);
-            self.invalidate_treemap();
+        if let (Some(tree), Some(current)) = (&self.tree, self.treemap_root)
+            && current != tree.root
+        {
+            self.go_to_item(tree.node(current).parent);
         }
     }
 

@@ -306,7 +306,6 @@ pub struct Strings {
     pub no_cleanup: &'static str,
     pub no_ext: &'static str,
     pub unnamed: &'static str,
-    pub zoomed_badge: &'static str,
 
     pub status_idle: &'static str,
     pub notice_copied: &'static str,
@@ -381,7 +380,6 @@ const ZH_TW: Strings = Strings {
     no_cleanup: "沒有可以清理的項目",
     no_ext: "（無副檔名）",
     unnamed: "（未命名）",
-    zoomed_badge: "檢視中",
 
     status_idle: "就緒",
     notice_copied: "已複製路徑到剪貼簿",
@@ -456,7 +454,6 @@ const EN: Strings = Strings {
     no_cleanup: "Nothing to clean up",
     no_ext: "(no ext)",
     unnamed: "(unnamed)",
-    zoomed_badge: "Zoomed",
 
     status_idle: "Ready",
     notice_copied: "Copied path to clipboard",

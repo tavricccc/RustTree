@@ -293,8 +293,6 @@ fn show_tree_table(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {
             let row = state.visible_rows[idx];
             let node = tree.node(row.node_id);
             let is_selected = state.selection.contains(row.node_id);
-            let is_treemap_root =
-                state.treemap_root == Some(row.node_id) && row.node_id != tree.root;
             let pct = if row.node_id == tree.root || node.parent.is_none() {
                 1.0
             } else {
@@ -383,10 +381,6 @@ fn show_tree_table(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {
                             text.font_medium();
                         } else {
                             text.text_color(theme.foreground.alpha(0.90));
-                        }
-
-                        if is_treemap_root {
-                            ui.badge(tr.zoomed_badge).primary();
                         }
                     });
 

@@ -111,7 +111,7 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
             && let Some(tree) = &state.tree
         {
             if canvas_resp.double_clicked() {
-                actions.push(Action::Select(hit_id, SelectMode::Only));
+                actions.push(Action::SelectTile(hit_id, SelectMode::Only));
                 let node = tree.node(hit_id);
                 let folder = if node.is_dir { hit_id } else { node.parent };
                 if !folder.is_none() && state.treemap_root != Some(folder) {
@@ -121,9 +121,9 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                 // The tiles have no order, so Shift adds to the selection as Ctrl does.
                 let input = ui.input();
                 let mode = SelectMode::of_click(false, input.shift || input.command);
-                actions.push(Action::Select(hit_id, mode));
+                actions.push(Action::SelectTile(hit_id, mode));
             } else if canvas_resp.secondary_clicked() {
-                actions.push(Action::Select(hit_id, SelectMode::ForMenu));
+                actions.push(Action::SelectTile(hit_id, SelectMode::ForMenu));
             }
         }
 
