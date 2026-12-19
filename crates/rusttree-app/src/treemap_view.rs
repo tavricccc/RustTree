@@ -321,38 +321,6 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
 
                                             p.rounded(tile_rect, radius, fill);
 
-                                            // Tactile cushion/bevel depth: 1px light top/left, 1px dark bottom/right.
-                                            if !is_dimmed && r.w >= 4.0 && r.h >= 4.0 {
-                                                let hi = Color::hex(0xffffff).alpha(0.24);
-                                                let lo = Color::hex(0x000000).alpha(0.32);
-                                                let inset =
-                                                    radius.min(r.w * 0.25).min(r.h * 0.25);
-                                                p.line(
-                                                    (rx + inset, ry + 0.5),
-                                                    (rx + r.w - inset, ry + 0.5),
-                                                    1.0,
-                                                    hi,
-                                                );
-                                                p.line(
-                                                    (rx + 0.5, ry + inset),
-                                                    (rx + 0.5, ry + r.h - inset),
-                                                    1.0,
-                                                    hi,
-                                                );
-                                                p.line(
-                                                    (rx + inset, ry + r.h - 0.5),
-                                                    (rx + r.w - inset, ry + r.h - 0.5),
-                                                    1.0,
-                                                    lo,
-                                                );
-                                                p.line(
-                                                    (rx + r.w - 0.5, ry + inset),
-                                                    (rx + r.w - 0.5, ry + r.h - inset),
-                                                    1.0,
-                                                    lo,
-                                                );
-                                            }
-
                                             // Readable 2-line or single-line typography (skip when dimmed).
                                             if !is_dimmed {
                                                 let ink = contrasting_text_color(fill);
