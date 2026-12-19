@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use cpui::{Appearance, Button, Element, FileDialog, IconName, Rect, Sizing, Ui};
 use rusttree_core::format_bytes;
 
+use crate::filter::show_filter_button;
 use crate::i18n::Strings;
 use crate::state::{AppState, AppTab, ScanStatus};
 
@@ -48,11 +49,7 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
 
     // Handle native folder picker result if it closed this frame.
     if let Some([path]) = ui.file_dialog_result("pick_folder") {
-        let chosen = path.clone();
-        let chosen_str = chosen.to_string_lossy().into_owned();
-        state.custom_folder = Some(chosen.clone());
-        state.selected_target = chosen_str;
-        trigger_scan = Some(chosen);
+        trigger_scan = Some(path.clone());
     }
 
     ui.column().w_fill().children(|ui| {
@@ -128,6 +125,10 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
                 if search.changed() {
                     state.update_search();
                 }
+                if std::mem::take(&mut state.focus_search) {
+                    ui.focus(&search);
+                }
+                show_filter_button(ui, state);
 
                 ui.spacer();
 
@@ -139,6 +140,7 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
                         group.item(AppTab::Tree, tr.tab_tree);
                         group.item(AppTab::FileTypes, tr.tab_types);
                         group.item(AppTab::Largest, tr.tab_largest);
+                        group.item(AppTab::Cleanup, tr.tab_cleanup);
                     });
 
                 let theme_icon = match state.appearance {
@@ -170,7 +172,7 @@ pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
 
     if let Some(path) = trigger_scan {
         let waker = ui.waker();
-        state.start_scan(path, waker);
+        state.scan_folder(path, waker);
     }
 }
 
@@ -209,6 +211,7 @@ fn window_button<'u, 'a>(
         .ghost()
         .icon(icon)
         .icon_only()
+        .tooltip(label)
         .tab_stop(false)
 }
 

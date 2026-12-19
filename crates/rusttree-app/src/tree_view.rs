@@ -6,12 +6,16 @@ use cpui::{
 };
 use rusttree_core::{NodeId, SortColumn, SortOrder, format_bytes, format_count, format_timestamp};
 
+use crate::actions::{Action, Actions, apply, enter_item};
+use crate::flat_list::{show_cleanup_view, show_largest_view, show_search_view};
 use crate::i18n::Lang;
+use crate::menu::item_menu;
 use crate::palette;
-use crate::state::{AppState, AppTab, open_in_explorer};
+use crate::selection::SelectMode;
+use crate::state::{AppState, AppTab};
 
-const ROW_HEIGHT: f32 = 30.0;
-const CONTENT_PX: f32 = 10.0;
+pub const ROW_HEIGHT: f32 = 30.0;
+pub const CONTENT_PX: f32 = 10.0;
 /// Space between a card edge and its rows, so rounded row highlights never touch the border.
 const CARD_PX: f32 = 6.0;
 const COL_PCT_W: f32 = 120.0;
@@ -45,18 +49,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let tr = lang.tr();
 
     // Deferred actions to avoid borrow conflicts while reading `state.tree`.
-    let mut toggle_node: Option<NodeId> = None;
-    let mut select_node: Option<NodeId> = None;
-    let mut zoom_node: Option<NodeId> = None;
-    let mut zoom_up = false;
-    let mut zoom_reset = false;
-    let mut open_explorer_path: Option<String> = None;
-    let mut copy_path: Option<String> = None;
-    let mut sort_clicked: Option<SortColumn> = None;
-    let mut trigger_scan: Option<PathBuf> = None;
-    let mut clear_search = false;
-    let mut toggle_highlight_ext: Option<u16> = None;
-    let mut clear_highlight_ext = false;
+    let mut actions = Actions::new();
 
     ui.column().fill().children(|ui| {
         // Empty / scanning state when no tree is loaded yet.
@@ -84,7 +77,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                 .icon(IconName::Play)
                                 .clicked()
                             {
-                                trigger_scan = Some(PathBuf::from(&state.selected_target));
+                                actions.push(Action::Scan(PathBuf::from(&state.selected_target)));
                             }
                             if ui
                                 .button(tr.choose_folder)
@@ -112,8 +105,8 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                 .gap(10)
                 .children(|ui| {
                     if state.is_searching() {
-                        let count_str = format_count(state.search_results.len() as u64);
-                        ui.text(lang.format_search_matches(&count_str))
+                        let results = &state.search_results;
+                        ui.text(lang.format_search_matches(results.items.len(), results.total))
                             .text_sm()
                             .font_medium()
                             .text_color(theme.accent);
@@ -124,7 +117,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                             .icon(IconName::Close)
                             .clicked()
                         {
-                            clear_search = true;
+                            actions.push(Action::ClearSearch);
                         }
                     } else {
                         let current_root = state.treemap_root.unwrap_or(tree.root);
@@ -137,7 +130,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                                 if i == last {
                                     bc.current(label);
                                 } else if bc.item(label).clicked() {
-                                    zoom_node = Some(anc_id);
+                                    actions.push(Action::Zoom(anc_id));
                                 }
                             }
                         });
@@ -145,16 +138,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
 
                     ui.spacer();
 
-                    // Quiet inline scan summary (file count + elapsed time; GB is in root row & status bar).
-                    let root = tree.node(tree.root);
-                    let secs = tree.elapsed_ms as f64 / 1000.0;
-                    ui.text(lang.format_scanned_files_summary(
-                        &format_count(u64::from(root.file_count)),
-                        secs,
-                    ))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true);
+                    show_scan_summary(ui, state);
 
                     // Zoom controls when zoomed into a subfolder.
                     let current_root = state.treemap_root.unwrap_or(tree.root);
@@ -167,7 +151,7 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                             .icon(IconName::ArrowUp)
                             .clicked()
                         {
-                            zoom_up = true;
+                            actions.push(Action::ZoomUp);
                         }
                         if ui
                             .button(tr.treemap_reset)
@@ -176,157 +160,100 @@ pub fn show_upper_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                             .icon(IconName::RotateCcw)
                             .clicked()
                         {
-                            zoom_reset = true;
+                            actions.push(Action::ZoomReset);
                         }
                     }
 
                     // Subtle selection actions on the right.
-                    if let Some(sel_id) = state.selected_node
-                        && sel_id.index() < tree.node_count()
-                    {
+                    if state.selection.single().is_some() {
                         ui.vertical_separator();
-                        let exp_btn = ui
+                        let reveal = ui
                             .button(tr.action_open)
                             .ghost()
                             .small()
                             .icon(IconName::ExternalLink)
-                            .response();
-                        ui.tooltip(&exp_btn, tr.action_open_tip);
-                        if exp_btn.clicked() {
-                            open_explorer_path = Some(tree.full_path(sel_id));
+                            .tooltip(tr.action_open_tip);
+                        if reveal.clicked() {
+                            actions.push(Action::Reveal);
                         }
-
-                        let copy_btn = ui
+                        let copy = ui
                             .button(tr.action_copy)
                             .ghost()
                             .small()
                             .icon(IconName::Copy)
-                            .response();
-                        ui.tooltip(&copy_btn, tr.action_copy_tip);
-                        if copy_btn.clicked() {
-                            copy_path = Some(tree.full_path(sel_id));
+                            .tooltip(tr.action_copy_tip);
+                        if copy.clicked() {
+                            actions.push(Action::CopyPath);
                         }
                     }
                 });
         }
 
         if state.is_searching() {
-            card(ui, |ui| {
-                show_search_view(
-                    ui,
-                    state,
-                    &mut select_node,
-                    &mut zoom_node,
-                    &mut open_explorer_path,
-                    &mut copy_path,
-                );
-            });
-        } else {
-            match state.active_tab {
-                AppTab::Tree => {
-                    let mut ext_w = state.ext_panel_width;
-                    ui.resizable(&mut ext_w)
-                        .size_second()
-                        .min(200)
-                        .min_rest(420)
-                        .first(|ui| {
-                            card(ui, |ui| {
-                                show_tree_table(
-                                    ui,
-                                    state,
-                                    &mut sort_clicked,
-                                    &mut toggle_node,
-                                    &mut select_node,
-                                    &mut zoom_node,
-                                    &mut open_explorer_path,
-                                    &mut copy_path,
-                                );
-                            });
-                        })
-                        .second(|ui| {
-                            card(ui, |ui| {
-                                show_extensions_sidebar(
-                                    ui,
-                                    state,
-                                    &mut toggle_highlight_ext,
-                                    &mut clear_highlight_ext,
-                                );
-                            });
-                        });
-                    state.ext_panel_width = ext_w;
-                }
-                AppTab::FileTypes => card(ui, |ui| {
-                    show_file_types_view(ui, state, &mut toggle_highlight_ext);
-                }),
-                AppTab::Largest => card(ui, |ui| {
-                    show_largest_view(
-                        ui,
-                        state,
-                        &mut select_node,
-                        &mut open_explorer_path,
-                        &mut copy_path,
-                    );
-                }),
+            card(ui, |ui| show_search_view(ui, state, &mut actions));
+            return;
+        }
+        match state.active_tab {
+            AppTab::Tree => {
+                let mut ext_w = state.ext_panel_width;
+                ui.resizable(&mut ext_w)
+                    .size_second()
+                    .min(200)
+                    .min_rest(420)
+                    .first(|ui| {
+                        card(ui, |ui| show_tree_table(ui, state, &mut actions));
+                    })
+                    .second(|ui| {
+                        card(ui, |ui| show_extensions_sidebar(ui, state, &mut actions));
+                    });
+                state.ext_panel_width = ext_w;
             }
+            AppTab::FileTypes => card(ui, |ui| show_file_types_view(ui, state, &mut actions)),
+            AppTab::Largest => card(ui, |ui| show_largest_view(ui, state, &mut actions)),
+            AppTab::Cleanup => card(ui, |ui| show_cleanup_view(ui, state, &mut actions)),
         }
     });
 
-    // Apply deferred mutations.
-    if clear_search {
-        state.search_query.clear();
-        state.update_search();
+    state.scroll_to = None;
+    apply(ui, state, actions);
+}
+
+/// One quiet line about the scan: files, time and, for a whole drive, its free space and the part
+/// of its used space that the scan could not see.
+fn show_scan_summary(ui: &mut Ui<'_>, state: &AppState) {
+    let Some(tree) = &state.tree else {
+        return;
+    };
+    let lang = state.lang;
+    let root = tree.node(tree.root);
+    let mut parts = vec![lang.format_scanned_files_summary(
+        &format_count(u64::from(root.file_count)),
+        tree.elapsed_ms as f64 / 1000.0,
+    )];
+    if let Some(volume) = state.scanned_volume() {
+        parts.push(lang.format_free_space(&format_bytes(volume.free_bytes)));
+        let missing = volume.used_bytes.saturating_sub(root.allocated_size);
+        // Less than this is the file system's own bookkeeping and changes while scanning.
+        if missing > volume.used_bytes / 100 {
+            parts.push(lang.format_uncounted(&format_bytes(missing)));
+        }
     }
-    if let Some(col) = sort_clicked {
-        state.set_sort(col);
+    if tree.skipped_entries > 0 {
+        parts.push(lang.format_unreadable(&format_count(tree.skipped_entries)));
     }
-    if let Some(id) = select_node {
-        state.selected_node = Some(id);
-    }
-    if let Some(id) = toggle_node {
-        state.toggle_expand(id);
-    }
-    if zoom_up {
-        state.zoom_treemap_up();
-    }
-    if zoom_reset && let Some(tree) = &state.tree {
-        let root = tree.root;
-        state.treemap_root = Some(root);
-        state.selected_node = Some(root);
-        state.invalidate_treemap();
-    }
-    if let Some(id) = zoom_node {
-        state.zoom_treemap(id);
-    }
-    if let Some(path) = open_explorer_path {
-        open_in_explorer(&path);
-    }
-    if let Some(path) = copy_path {
-        ui.copy_text(&path);
-        state.set_notice(state.lang.tr().notice_copied);
-    }
-    if clear_highlight_ext {
-        state.highlighted_ext = None;
-    }
-    if let Some(ext_id) = toggle_highlight_ext {
-        state.toggle_highlighted_ext(ext_id);
-    }
-    if let Some(path) = trigger_scan {
-        let waker = ui.waker();
-        state.start_scan(path, waker);
+    let explain = parts.len() > 1;
+    let text = ui
+        .text(parts.join(" · "))
+        .text_sm()
+        .muted()
+        .tabular_nums(true)
+        .response();
+    if explain {
+        ui.tooltip(&text, lang.tr().disk_totals_tip);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn show_tree_table(
-    ui: &mut Ui<'_>,
-    state: &AppState,
-    sort_clicked: &mut Option<SortColumn>,
-    toggle_node: &mut Option<NodeId>,
-    select_node: &mut Option<NodeId>,
-    zoom_node: &mut Option<NodeId>,
-    open_explorer_path: &mut Option<String>,
-    copy_path: &mut Option<String>,
-) {
+fn show_tree_table(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {
     let Some(tree) = &state.tree else {
         return;
     };
@@ -354,7 +281,7 @@ fn show_tree_table(
                 Sizing::FILL,
                 Align::Start,
                 true,
-                sort_clicked,
+                actions,
             );
             header_cell(
                 ui,
@@ -365,7 +292,7 @@ fn show_tree_table(
                 Sizing::Fixed(COL_PCT_W),
                 Align::End,
                 false,
-                sort_clicked,
+                actions,
             );
             header_cell(
                 ui,
@@ -376,7 +303,7 @@ fn show_tree_table(
                 Sizing::Fixed(COL_ALLOC_W),
                 Align::End,
                 true,
-                sort_clicked,
+                actions,
             );
             if cols.size {
                 header_cell(
@@ -388,7 +315,7 @@ fn show_tree_table(
                     Sizing::Fixed(COL_SIZE_W),
                     Align::End,
                     true,
-                    sort_clicked,
+                    actions,
                 );
             }
             if cols.files {
@@ -401,7 +328,7 @@ fn show_tree_table(
                     Sizing::Fixed(COL_FILES_W),
                     Align::End,
                     true,
-                    sort_clicked,
+                    actions,
                 );
             }
             if cols.modified {
@@ -414,7 +341,7 @@ fn show_tree_table(
                     Sizing::Fixed(COL_MOD_W),
                     Align::End,
                     true,
-                    sort_clicked,
+                    actions,
                 );
             }
         });
@@ -423,13 +350,14 @@ fn show_tree_table(
 
     // Virtualized tree rows — clean flat background, no row dividers.
     let count = state.visible_rows.len();
-    ui.list(count)
+    let list = ui
+        .list(count)
         .row_height(ROW_HEIGHT)
         .fill()
         .show(|ui, idx| {
             let row = state.visible_rows[idx];
             let node = tree.node(row.node_id);
-            let is_selected = state.selected_node == Some(row.node_id);
+            let is_selected = state.selection.contains(row.node_id);
             let is_treemap_root =
                 state.treemap_root == Some(row.node_id) && row.node_id != tree.root;
             let pct = if row.node_id == tree.root || node.parent.is_none() {
@@ -574,58 +502,28 @@ fn show_tree_table(
                 });
 
             if chevron_clicked {
-                *toggle_node = Some(row.node_id);
-                *select_node = Some(row.node_id);
+                actions.push(Action::Select(row.node_id, SelectMode::Only));
+                actions.push(Action::ToggleExpand(row.node_id));
             } else if resp.double_clicked() {
-                *select_node = Some(row.node_id);
-                if row.has_children {
-                    *toggle_node = Some(row.node_id);
-                } else if row.is_dir {
-                    *zoom_node = Some(row.node_id);
-                }
-            } else if resp.clicked() || resp.secondary_clicked() {
-                *select_node = Some(row.node_id);
+                actions.push(Action::Select(row.node_id, SelectMode::Only));
+                actions.extend(enter_item(state, row.node_id));
+            } else if resp.clicked() {
+                let input = ui.input();
+                let mode = SelectMode::of_click(input.shift, input.command);
+                actions.push(Action::Select(row.node_id, mode));
+            } else if resp.secondary_clicked() {
+                actions.push(Action::Select(row.node_id, SelectMode::ForMenu));
             }
-
-            // Right-click context menu.
-            ui.context_menu(&resp).children(|ui| {
-                if row.is_dir && ui.menu_item(tr.menu_zoom).icon(IconName::ZoomIn).clicked() {
-                    *zoom_node = Some(row.node_id);
-                }
-                if row.has_children {
-                    let label = if row.is_expanded {
-                        tr.menu_collapse
-                    } else {
-                        tr.menu_expand
-                    };
-                    if ui.menu_item(label).clicked() {
-                        *toggle_node = Some(row.node_id);
-                    }
-                }
-                if ui
-                    .menu_item(tr.menu_open_explorer)
-                    .icon(IconName::ExternalLink)
-                    .clicked()
-                {
-                    *open_explorer_path = Some(tree.full_path(row.node_id));
-                }
-                if ui
-                    .menu_item(tr.menu_copy_path)
-                    .icon(IconName::Copy)
-                    .clicked()
-                {
-                    *copy_path = Some(tree.full_path(row.node_id));
-                }
-            });
+            item_menu(ui, state, &resp, row.node_id, actions);
         });
+    let target = state.scroll_to;
+    if let Some(row) = target.and_then(|id| state.visible_rows.iter().position(|r| r.node_id == id))
+    {
+        ui.scroll_to_row(&list, row);
+    }
 }
 
-fn show_extensions_sidebar(
-    ui: &mut Ui<'_>,
-    state: &AppState,
-    toggle_highlight_ext: &mut Option<u16>,
-    clear_highlight_ext: &mut bool,
-) {
+fn show_extensions_sidebar(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {
     let Some(tree) = &state.tree else {
         return;
     };
@@ -653,13 +551,13 @@ fn show_extensions_sidebar(
                 if state.highlighted_ext.is_some()
                     && ui.button(tr.action_clear).ghost().small().clicked()
                 {
-                    *clear_highlight_ext = true;
+                    actions.push(Action::ClearHighlight);
                 }
             });
 
         hairline(ui, theme.border.alpha(0.55));
 
-        if stats.is_empty() {
+        if state.extensions.is_empty() {
             ui.column()
                 .fill()
                 .justify_center()
@@ -670,12 +568,12 @@ fn show_extensions_sidebar(
             return;
         }
 
-        ui.list(stats.len())
+        ui.list(state.extensions.len())
             .row_height(ROW_HEIGHT)
             .fill()
             .show(|ui, idx| {
-                let ext = &stats[idx];
-                let ext_id = idx as u16;
+                let ext_id = state.extensions[idx];
+                let ext = &stats[ext_id as usize];
                 let is_active = state.highlighted_ext == Some(ext_id);
                 let color = palette::category_mark(&theme, ext.category);
                 let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0) * 100.0;
@@ -717,13 +615,13 @@ fn show_extensions_sidebar(
                     ui.set_cursor(CursorIcon::Pointer);
                 }
                 if resp.clicked() {
-                    *toggle_highlight_ext = Some(ext_id);
+                    actions.push(Action::HighlightExt(ext_id));
                 }
             });
     });
 }
 
-fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState, toggle_highlight_ext: &mut Option<u16>) {
+fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState, actions: &mut Actions) {
     let Some(tree) = &state.tree else {
         return;
     };
@@ -773,17 +671,17 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState, toggle_highlight_ext:
 
     hairline(ui, theme.border.alpha(0.55));
 
-    if stats.is_empty() {
+    if state.extensions.is_empty() {
         ui.empty(tr.no_file_types).icon(IconName::File);
         return;
     }
 
-    ui.list(stats.len())
+    ui.list(state.extensions.len())
         .row_height(ROW_HEIGHT)
         .fill()
         .show(|ui, idx| {
-            let ext = &stats[idx];
-            let ext_id = idx as u16;
+            let ext_id = state.extensions[idx];
+            let ext = &stats[ext_id as usize];
             let is_active = state.highlighted_ext == Some(ext_id);
             let color = palette::category_mark(&theme, ext.category);
             let pct = (ext.allocated_size as f64 / total_alloc as f64).clamp(0.0, 1.0);
@@ -841,255 +739,8 @@ fn show_file_types_view(ui: &mut Ui<'_>, state: &AppState, toggle_highlight_ext:
                 ui.set_cursor(CursorIcon::Pointer);
             }
             if resp.clicked() {
-                *toggle_highlight_ext = Some(ext_id);
+                actions.push(Action::HighlightExt(ext_id));
             }
-        });
-}
-
-fn show_largest_view(
-    ui: &mut Ui<'_>,
-    state: &AppState,
-    select_node: &mut Option<NodeId>,
-    open_explorer_path: &mut Option<String>,
-    copy_path: &mut Option<String>,
-) {
-    let Some(tree) = &state.tree else {
-        return;
-    };
-    let theme = ui.theme();
-    let tr = state.lang.tr();
-    let sel_bg = selection_tint(&theme);
-    let hover_bg = theme.muted.alpha(0.55);
-
-    ui.row()
-        .w_fill()
-        .h(28)
-        .px(CONTENT_PX)
-        .gap(12)
-        .bg(theme.background)
-        .children(|ui| {
-            ui.text("#")
-                .text_sm()
-                .font_medium()
-                .muted()
-                .text_align(Align::End)
-                .w(36);
-            ui.text(tr.col_name).text_sm().font_medium().muted().w(240);
-            ui.text(tr.col_allocated)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .text_align(Align::End)
-                .w(96);
-            ui.text(tr.col_path)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .w_fill();
-        });
-
-    hairline(ui, theme.border.alpha(0.55));
-
-    if state.largest_cache.is_empty() {
-        ui.empty(tr.no_files_found).icon(IconName::File);
-        return;
-    }
-
-    ui.list(state.largest_cache.len())
-        .row_height(ROW_HEIGHT)
-        .fill()
-        .show(|ui, idx| {
-            let id = state.largest_cache[idx];
-            let node = tree.node(id);
-            let is_selected = state.selected_node == Some(id);
-            let row_bg = if is_selected {
-                sel_bg
-            } else {
-                theme.background
-            };
-
-            let (_, resp) = ui
-                .row()
-                .w_fill()
-                .h(ROW_HEIGHT)
-                .px(CONTENT_PX)
-                .gap(12)
-                .rounded_md()
-                .bg(row_bg)
-                .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
-                .children_with_response(|ui| {
-                    ui.text(idx + 1)
-                        .text_sm()
-                        .muted()
-                        .tabular_nums(true)
-                        .text_align(Align::End)
-                        .w(36);
-
-                    ui.row().w(240).gap(8).children(|ui| {
-                        node_icon(ui, node.is_dir);
-                        ui.text(tree.name(id))
-                            .text_sm()
-                            .font_medium()
-                            .truncate()
-                            .w_fill();
-                    });
-
-                    ui.text(format_bytes(node.allocated_size))
-                        .text_sm()
-                        .tabular_nums(true)
-                        .text_align(Align::End)
-                        .w(96);
-
-                    ui.text(tree.full_path(id))
-                        .text_sm()
-                        .muted()
-                        .truncate()
-                        .w_fill();
-                });
-
-            if resp.clicked() || resp.secondary_clicked() {
-                *select_node = Some(id);
-            }
-
-            ui.context_menu(&resp).children(|ui| {
-                if ui
-                    .menu_item(tr.menu_open_explorer)
-                    .icon(IconName::ExternalLink)
-                    .clicked()
-                {
-                    *open_explorer_path = Some(tree.full_path(id));
-                }
-                if ui
-                    .menu_item(tr.menu_copy_path)
-                    .icon(IconName::Copy)
-                    .clicked()
-                {
-                    *copy_path = Some(tree.full_path(id));
-                }
-            });
-        });
-}
-
-fn show_search_view(
-    ui: &mut Ui<'_>,
-    state: &AppState,
-    select_node: &mut Option<NodeId>,
-    zoom_node: &mut Option<NodeId>,
-    open_explorer_path: &mut Option<String>,
-    copy_path: &mut Option<String>,
-) {
-    let Some(tree) = &state.tree else {
-        return;
-    };
-    let theme = ui.theme();
-    let lang = state.lang;
-    let tr = lang.tr();
-    let sel_bg = selection_tint(&theme);
-    let hover_bg = theme.muted.alpha(0.55);
-
-    ui.row()
-        .w_fill()
-        .h(28)
-        .px(CONTENT_PX)
-        .gap(12)
-        .bg(theme.background)
-        .children(|ui| {
-            ui.text(tr.col_name).text_sm().font_medium().muted().w(240);
-            ui.text(tr.col_allocated)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .text_align(Align::End)
-                .w(96);
-            ui.text(tr.col_path)
-                .text_sm()
-                .font_medium()
-                .muted()
-                .w_fill();
-        });
-
-    hairline(ui, theme.border.alpha(0.55));
-
-    if state.search_results.is_empty() {
-        ui.empty(tr.no_matching_files)
-            .icon(IconName::Search)
-            .description(lang.format_no_matches_desc(state.search_query.trim()));
-        return;
-    }
-
-    ui.list(state.search_results.len())
-        .row_height(ROW_HEIGHT)
-        .fill()
-        .show(|ui, idx| {
-            let id = state.search_results[idx];
-            let node = tree.node(id);
-            let is_selected = state.selected_node == Some(id);
-            let row_bg = if is_selected {
-                sel_bg
-            } else {
-                theme.background
-            };
-
-            let (_, resp) = ui
-                .row()
-                .w_fill()
-                .h(ROW_HEIGHT)
-                .px(CONTENT_PX)
-                .gap(12)
-                .rounded_md()
-                .bg(row_bg)
-                .hover(|s| if is_selected { s } else { s.bg(hover_bg) })
-                .children_with_response(|ui| {
-                    ui.row().w(240).gap(8).children(|ui| {
-                        node_icon(ui, node.is_dir);
-                        let t = ui
-                            .text(display_node_name(tree, id, lang))
-                            .text_sm()
-                            .truncate()
-                            .w_fill();
-                        if node.is_dir {
-                            t.font_medium();
-                        }
-                    });
-
-                    ui.text(format_bytes(node.allocated_size))
-                        .text_sm()
-                        .tabular_nums(true)
-                        .text_align(Align::End)
-                        .w(96);
-
-                    ui.text(tree.full_path(id))
-                        .text_sm()
-                        .muted()
-                        .truncate()
-                        .w_fill();
-                });
-
-            if resp.double_clicked() && node.is_dir {
-                *zoom_node = Some(id);
-            } else if resp.clicked() || resp.secondary_clicked() {
-                *select_node = Some(id);
-            }
-
-            ui.context_menu(&resp).children(|ui| {
-                if node.is_dir && ui.menu_item(tr.menu_zoom).icon(IconName::ZoomIn).clicked() {
-                    *zoom_node = Some(id);
-                }
-                if ui
-                    .menu_item(tr.menu_open_explorer)
-                    .icon(IconName::ExternalLink)
-                    .clicked()
-                {
-                    *open_explorer_path = Some(tree.full_path(id));
-                }
-                if ui
-                    .menu_item(tr.menu_copy_path)
-                    .icon(IconName::Copy)
-                    .clicked()
-                {
-                    *copy_path = Some(tree.full_path(id));
-                }
-            });
         });
 }
 
@@ -1103,7 +754,7 @@ fn header_cell(
     width: Sizing,
     align: Align,
     show_arrow: bool,
-    sort_clicked: &mut Option<SortColumn>,
+    actions: &mut Actions,
 ) {
     let active = show_arrow && active_col == col;
     let arrow = if active {
@@ -1134,11 +785,11 @@ fn header_cell(
         ui.set_cursor(CursorIcon::Pointer);
     }
     if resp.clicked() {
-        *sort_clicked = Some(col);
+        actions.push(Action::SortBy(col));
     }
 }
 
-fn selection_tint(theme: &cpui::Theme) -> Color {
+pub fn selection_tint(theme: &cpui::Theme) -> Color {
     if theme.is_dark() {
         theme.accent.alpha(0.18)
     } else {
@@ -1146,11 +797,11 @@ fn selection_tint(theme: &cpui::Theme) -> Color {
     }
 }
 
-fn hairline(ui: &mut Ui<'_>, color: Color) {
+pub fn hairline(ui: &mut Ui<'_>, color: Color) {
     ui.row().w_fill().h(1).bg(color);
 }
 
-fn node_icon(ui: &mut Ui<'_>, is_dir: bool) {
+pub fn node_icon(ui: &mut Ui<'_>, is_dir: bool) {
     let icon = if is_dir {
         IconName::Folder
     } else {

@@ -6,11 +6,18 @@ use std::time::Instant;
 
 use cpui::{Appearance, Easing, Waker};
 use rusttree_core::{
-    DiskTree, NodeId, ScanError, ScanOptions, ScanProgress, SortColumn, SortOrder, TreemapLayout,
-    VolumeInfo,
+    CleanupItem, DiskTree, NodeId, ScanError, ScanOptions, ScanProgress, SearchResults, SortColumn,
+    SortOrder, TreemapLayout, VolumeInfo,
 };
 
+use crate::filter::Limits;
 use crate::i18n::Lang;
+use crate::selection::Selection;
+use crate::settings::Settings;
+use crate::shell;
+
+const SEARCH_LIMIT: usize = 1000;
+const LARGEST_LIMIT: usize = 500;
 
 pub const EXPAND_OPEN_SECS: f32 = 0.18;
 pub const EXPAND_CLOSE_SECS: f32 = 0.14;
@@ -27,6 +34,7 @@ pub enum AppTab {
     Tree,
     FileTypes,
     Largest,
+    Cleanup,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -38,9 +46,40 @@ pub struct VisibleRow {
     pub is_dir: bool,
 }
 
+/// A finished scan with what was derived from it off the UI thread.
+pub struct ScanOutput {
+    pub tree: DiskTree,
+    pub cleanup: Vec<CleanupItem>,
+    pub volumes: Vec<VolumeInfo>,
+}
+
+impl ScanOutput {
+    pub fn new(tree: DiskTree) -> Self {
+        Self {
+            cleanup: rusttree_core::find_cleanup(&tree),
+            volumes: rusttree_core::list_volumes(),
+            tree,
+        }
+    }
+}
+
 pub struct SharedScanState {
     pub progress: Option<ScanProgress>,
-    pub result: Option<Result<DiskTree, ScanError>>,
+    pub result: Option<Result<ScanOutput, ScanError>>,
+}
+
+/// Items on their way to the Recycle Bin.
+struct TrashJob {
+    items: Vec<NodeId>,
+    /// Number of the scan that `items` belong to.
+    scan: u64,
+    done: Arc<Mutex<Option<TrashDone>>>,
+}
+
+struct TrashDone {
+    /// Whether each item is gone from the disk.
+    gone: Vec<bool>,
+    volumes: Vec<VolumeInfo>,
 }
 
 pub enum ScanStatus {
@@ -69,7 +108,11 @@ pub struct AppState {
     pub active_tab: AppTab,
     pub search_query: String,
     last_search_query: String,
-    pub search_results: Vec<NodeId>,
+    last_limits: Limits,
+    pub limits: Limits,
+    pub search_results: SearchResults,
+    /// Set to move the keyboard to the search field.
+    pub focus_search: bool,
 
     pub sort_col: SortColumn,
     pub sort_order: SortOrder,
@@ -77,11 +120,16 @@ pub struct AppState {
     pub expand_anims: Vec<ExpandAnim>,
     pub visible_rows: Vec<VisibleRow>,
     pub largest_cache: Vec<NodeId>,
+    pub cleanup: Vec<CleanupItem>,
+    /// Extension ids, largest first, without those that are used no more.
+    pub extensions: Vec<u16>,
 
     pub highlighted_ext: Option<u16>,
     pub ext_panel_width: f32,
 
-    pub selected_node: Option<NodeId>,
+    pub selection: Selection,
+    /// Set when the keyboard moved the selection, so that the list scrolls to it.
+    pub scroll_to: Option<NodeId>,
     pub hovered_treemap_node: Option<NodeId>,
     pub treemap_root: Option<NodeId>,
     pub treemap_layout: TreemapLayout,
@@ -90,6 +138,11 @@ pub struct AppState {
     pub treemap_height: f32,
 
     pub status_notice: Option<(String, Instant)>,
+
+    /// Items to be confirmed in the dialog before they go to the Recycle Bin.
+    pub trash_request: Vec<NodeId>,
+    trash_job: Option<TrashJob>,
+    scan_number: u64,
 }
 
 impl AppState {
@@ -118,7 +171,10 @@ impl AppState {
             active_tab: AppTab::Tree,
             search_query: String::new(),
             last_search_query: String::new(),
-            search_results: Vec::new(),
+            last_limits: Limits::default(),
+            limits: Limits::default(),
+            search_results: SearchResults::default(),
+            focus_search: false,
 
             sort_col: SortColumn::AllocatedSize,
             sort_order: SortOrder::Desc,
@@ -126,11 +182,14 @@ impl AppState {
             expand_anims: Vec::new(),
             visible_rows: Vec::new(),
             largest_cache: Vec::new(),
+            cleanup: Vec::new(),
+            extensions: Vec::new(),
 
             highlighted_ext: None,
             ext_panel_width: 265.0,
 
-            selected_node: None,
+            selection: Selection::default(),
+            scroll_to: None,
             hovered_treemap_node: None,
             treemap_root: None,
             treemap_layout: TreemapLayout::default(),
@@ -139,7 +198,29 @@ impl AppState {
             treemap_height: 380.0,
 
             status_notice: None,
+
+            trash_request: Vec::new(),
+            trash_job: None,
+            scan_number: 0,
         }
+    }
+
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        self.lang = settings.lang;
+        self.appearance = settings.appearance;
+        self.sort_col = settings.sort_col;
+        self.sort_order = settings.sort_order;
+        self.treemap_height = settings.treemap_height;
+        self.ext_panel_width = settings.ext_panel_width;
+    }
+
+    /// Selects `path` as the target and scans it.
+    pub fn scan_folder(&mut self, path: PathBuf, waker: Waker) {
+        self.selected_target = path.to_string_lossy().into_owned();
+        if !self.volumes.iter().any(|v| v.path == self.selected_target) {
+            self.custom_folder = Some(path.clone());
+        }
+        self.start_scan(path, waker);
     }
 
     pub fn is_scanning(&self) -> bool {
@@ -176,7 +257,8 @@ impl AppState {
                     guard.progress = Some(p);
                 }
                 waker_progress.wake();
-            });
+            })
+            .map(ScanOutput::new);
             if let Ok(mut guard) = shared.lock() {
                 guard.result = Some(result);
             }
@@ -191,22 +273,150 @@ impl AppState {
     }
 
     /// Shows a finished scan and resets everything that referred to the previous one.
-    pub fn load_tree(&mut self, tree: DiskTree) {
-        let root = tree.root;
+    pub fn load_scan(&mut self, scan: ScanOutput) {
+        let root = scan.tree.root;
+        self.scan_number += 1;
         self.expanded.clear();
         self.expand_anims.clear();
         self.expanded.insert(root);
         self.highlighted_ext = None;
-        self.selected_node = Some(root);
+        self.selection.set_only(root);
+        self.scroll_to = None;
+        self.trash_request.clear();
         self.hovered_treemap_node = None;
         self.treemap_root = Some(root);
-        self.largest_cache = tree.largest_files(500);
-        self.tree = Some(tree);
+        self.volumes = scan.volumes;
+        self.cleanup = scan.cleanup;
+        self.tree = Some(scan.tree);
         self.scan_status = ScanStatus::Idle;
+        self.refresh_derived();
+    }
+
+    /// Brings everything computed from the tree up to date with it.
+    fn refresh_derived(&mut self) {
+        let Some(tree) = &self.tree else {
+            return;
+        };
+        self.largest_cache = tree.largest_files(LARGEST_LIMIT);
+        let stats = tree.extension_stats();
+        self.extensions = (0..stats.len() as u16)
+            .filter(|&ext| stats[ext as usize].file_count > 0)
+            .collect();
+        self.extensions
+            .sort_by_key(|&ext| std::cmp::Reverse(stats[ext as usize].allocated_size));
         self.invalidate_treemap();
         self.rebuild_visible_rows();
-        self.last_search_query.clear();
-        self.update_search();
+        self.run_search();
+    }
+
+    /// The drive the current scan covers as a whole, if it does.
+    pub fn scanned_volume(&self) -> Option<&VolumeInfo> {
+        let root = self.tree.as_ref()?.root_path.to_string_lossy();
+        let root = root.trim_end_matches(['\\', '/']);
+        self.volumes.iter().find(|v| {
+            v.path
+                .trim_end_matches(['\\', '/'])
+                .eq_ignore_ascii_case(root)
+        })
+    }
+
+    /// Items of the list on screen, top to bottom.
+    pub fn listed_items(&self) -> Vec<NodeId> {
+        if self.is_searching() {
+            return self.search_results.items.clone();
+        }
+        match self.active_tab {
+            AppTab::Tree => self.visible_rows.iter().map(|row| row.node_id).collect(),
+            AppTab::Largest => self.largest_cache.clone(),
+            AppTab::Cleanup => self.cleanup.iter().map(|item| item.node).collect(),
+            AppTab::FileTypes => Vec::new(),
+        }
+    }
+
+    pub fn is_trashing(&self) -> bool {
+        self.trash_job.is_some()
+    }
+
+    /// Moves the confirmed items to the Recycle Bin in the background.
+    pub fn start_trash(&mut self, waker: Waker) {
+        let items = std::mem::take(&mut self.trash_request);
+        let Some(tree) = self.tree.as_ref().filter(|_| !items.is_empty()) else {
+            return;
+        };
+        if self.trash_job.is_some() {
+            return;
+        }
+        let paths: Vec<PathBuf> = items
+            .iter()
+            .map(|&id| PathBuf::from(tree.full_path(id)))
+            .collect();
+        let done = Arc::new(Mutex::new(None));
+        self.trash_job = Some(TrashJob {
+            items,
+            scan: self.scan_number,
+            done: Arc::clone(&done),
+        });
+        std::thread::spawn(move || {
+            shell::move_to_recycle_bin(&paths);
+            // What is really gone decides, not what the system reported: the user may have
+            // cancelled, and files in use stay behind.
+            let gone = paths.iter().map(|path| is_gone(path)).collect();
+            let volumes = rusttree_core::list_volumes();
+            if let Ok(mut slot) = done.lock() {
+                *slot = Some(TrashDone { gone, volumes });
+            }
+            waker.wake();
+        });
+    }
+
+    /// Takes the items that reached the Recycle Bin out of the tree.
+    pub fn poll_trash(&mut self) {
+        let finished = self
+            .trash_job
+            .as_ref()
+            .and_then(|job| job.done.lock().ok()?.take());
+        let Some(finished) = finished else {
+            return;
+        };
+        let Some(job) = self.trash_job.take() else {
+            return;
+        };
+        self.volumes = finished.volumes;
+        let moved: Vec<NodeId> = job
+            .items
+            .iter()
+            .zip(&finished.gone)
+            .filter(|&(_, &gone)| gone)
+            .map(|(&id, _)| id)
+            .collect();
+        let failed = job.items.len() - moved.len();
+
+        // A new scan has replaced the tree meanwhile; it already shows what is left.
+        if job.scan == self.scan_number
+            && let Some(tree) = &mut self.tree
+            && !moved.is_empty()
+        {
+            for &id in &moved {
+                tree.remove(id);
+            }
+            let parent = tree.node(moved[0]).parent;
+            self.selection.retain(|id| !tree.node(id).removed);
+            if self.selection.is_empty() {
+                self.selection.set_only(parent);
+            }
+            if self.treemap_root.is_some_and(|id| tree.node(id).removed) {
+                self.treemap_root = Some(parent);
+            }
+            self.expanded.retain(|&id| !tree.node(id).removed);
+            self.expand_anims.retain(|a| !tree.node(a.parent).removed);
+            self.cleanup.retain(|item| {
+                let node = tree.node(item.node);
+                !node.removed && node.allocated_size > 0
+            });
+            self.hovered_treemap_node = None;
+            self.refresh_derived();
+        }
+        self.set_notice(self.lang.format_trashed(moved.len(), failed));
     }
 
     /// Polls background scan state. Returns `true` if a scan is still running.
@@ -225,9 +435,7 @@ impl AppState {
         if let Some(result) = finished {
             self.shared_scan = None;
             match result {
-                Ok(tree) => {
-                    self.load_tree(tree);
-                }
+                Ok(scan) => self.load_scan(scan),
                 Err(ScanError::Cancelled) => {
                     self.scan_status = ScanStatus::Idle;
                     self.set_notice(self.lang.tr().notice_cancelled);
@@ -402,7 +610,7 @@ impl AppState {
         };
         if tree.node(id).is_dir {
             self.treemap_root = Some(id);
-            self.selected_node = Some(id);
+            self.selection.set_only(id);
             self.invalidate_treemap();
         }
     }
@@ -420,7 +628,7 @@ impl AppState {
         let parent = tree.node(current).parent;
         if !parent.is_none() {
             self.treemap_root = Some(parent);
-            self.selected_node = Some(parent);
+            self.selection.set_only(parent);
             self.invalidate_treemap();
         }
     }
@@ -486,46 +694,34 @@ impl AppState {
     }
 
     pub fn update_search(&mut self) {
-        let trimmed = self.search_query.trim();
-        if trimmed == self.last_search_query {
-            return;
+        let text = self.search_query.trim();
+        if text != self.last_search_query || self.limits != self.last_limits {
+            self.run_search();
         }
-        self.last_search_query = trimmed.to_string();
-        if trimmed.is_empty() {
-            self.search_results.clear();
-            return;
-        }
-        if let Some(tree) = &self.tree {
-            self.search_results = tree.search(trimmed, 1000);
-        } else {
-            self.search_results.clear();
-        }
+    }
+
+    fn run_search(&mut self) {
+        self.last_search_query = self.search_query.trim().to_string();
+        self.last_limits = self.limits;
+        let filter = self.limits.to_filter(&self.last_search_query);
+        self.search_results = match &self.tree {
+            Some(tree) => tree.search(&filter, SEARCH_LIMIT),
+            None => SearchResults::default(),
+        };
+    }
+
+    pub fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.limits = Limits::default();
+        self.update_search();
     }
 
     pub fn is_searching(&self) -> bool {
-        !self.search_query.trim().is_empty()
+        !self.search_query.trim().is_empty() || self.limits != Limits::default()
     }
 }
 
-pub fn open_in_explorer(path: &str) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(format!("/select,{path}"))
-            .spawn();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .args(["-R", path])
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let parent = std::path::Path::new(path)
-            .parent()
-            .and_then(|p| p.to_str())
-            .unwrap_or(path);
-        let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
-    }
+/// Whether nothing is left at `path`. A path that cannot be checked counts as still there.
+fn is_gone(path: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }

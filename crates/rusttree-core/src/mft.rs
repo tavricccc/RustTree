@@ -4,9 +4,9 @@ use crate::tree::DiskTreeBuilder;
 use crate::{DiskTree, NodeId, ScanEngine, ScanError};
 
 #[cfg(windows)]
-use std::sync::atomic::Ordering;
-#[cfg(windows)]
 use crate::{ScanOptions, ScanPhase, ScanProgress};
+#[cfg(windows)]
+use std::sync::atomic::Ordering;
 
 const NTFS_OEM_ID: &[u8; 8] = b"NTFS    ";
 const FILE_SIGNATURE: &[u8; 4] = b"FILE";
@@ -201,7 +201,8 @@ pub(crate) fn decode_data_runs(bytes: &[u8]) -> Vec<DataRun> {
         let len_size = (header & 0x0F) as usize;
         let off_size = (header >> 4) as usize;
 
-        if len_size == 0 || len_size > 8 || off_size > 8 || pos + len_size + off_size > bytes.len() {
+        if len_size == 0 || len_size > 8 || off_size > 8 || pos + len_size + off_size > bytes.len()
+        {
             break;
         }
 
@@ -742,12 +743,9 @@ pub(crate) fn scan_ntfs_volume(
     if !ext_records.is_empty() && !data_runs.is_empty() {
         let mut ext_buf = vec![0u8; mft0_read_len];
         for ext_rec_idx in ext_records {
-            if let Some(disk_off) = locate_record_offset(
-                ext_rec_idx,
-                rec_size as u64,
-                cluster_size,
-                &data_runs,
-            ) {
+            if let Some(disk_off) =
+                locate_record_offset(ext_rec_idx, rec_size as u64, cluster_size, &data_runs)
+            {
                 let aligned_off = (disk_off / sector_size as u64) * sector_size as u64;
                 let inner_off = (disk_off - aligned_off) as usize;
                 let need = (inner_off + rec_size).div_ceil(sector_size) * sector_size;

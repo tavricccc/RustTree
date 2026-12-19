@@ -1,4 +1,6 @@
+mod cleanup;
 mod mft;
+mod protect;
 mod tree;
 mod treemap;
 mod volumes;
@@ -9,7 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-pub use tree::{DiskTree, ExtensionStat, FileCategory, FileNode, SortColumn, SortOrder};
+pub use cleanup::{CleanupItem, CleanupKind, find_cleanup};
+pub use protect::is_protected;
+pub use tree::{
+    DiskTree, ExtensionStat, FileCategory, FileNode, SearchFilter, SearchResults, SortColumn,
+    SortOrder,
+};
 pub use treemap::{TreemapLayout, TreemapRect};
 pub use volumes::{VolumeInfo, is_elevated, list_volumes, try_relaunch_elevated};
 
@@ -130,6 +137,13 @@ fn volume_root_drive_letter(path: &Path) -> Option<char> {
         return Some(bytes[0].to_ascii_uppercase() as char);
     }
     None
+}
+
+/// `path` as the NUL-terminated UTF-16 that Windows calls take.
+#[cfg(windows)]
+pub(crate) fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 pub fn scan_path(
@@ -478,7 +492,7 @@ mod tests {
         assert_eq!(largest, vec![f1, f2]);
 
         // Case-insensitive search sorted by allocated_size desc
-        let found = tree.search("mp4", 10);
+        let found = search_text(&tree, "mp4");
         assert_eq!(found, vec![f1, f2]);
     }
 
@@ -579,7 +593,7 @@ mod tests {
         assert!(tree.node_count() >= 5);
         assert!(tree.node(tree.root).allocated_size > 0);
         assert!(tree.node(tree.root).file_count >= 5);
-        assert!(!tree.search("Cargo.toml", 10).is_empty());
+        assert!(!search_text(&tree, "Cargo.toml").is_empty());
         assert!(!tree.extension_stats().is_empty());
     }
 
@@ -657,8 +671,8 @@ mod tests {
         assert_eq!(tree.node(tree.root).logical_size, 10_000_000);
         assert_eq!(tree.node(tree.root).file_count, 1);
         assert_eq!(tree.node(tree.root).dir_count, 1);
-        assert!(tree.search("orphan", 10).is_empty());
-        assert_eq!(tree.search("huge.pak", 10).len(), 1);
+        assert!(search_text(&tree, "orphan").is_empty());
+        assert_eq!(search_text(&tree, "huge.pak").len(), 1);
     }
 
     #[test]
@@ -666,5 +680,218 @@ mod tests {
         let vols = list_volumes();
         assert!(!vols.is_empty());
         let _ = is_elevated();
+    }
+
+    fn search_text(tree: &DiskTree, text: &str) -> Vec<NodeId> {
+        let filter = SearchFilter {
+            text: text.into(),
+            ..SearchFilter::default()
+        };
+        tree.search(&filter, 10).items
+    }
+
+    /// Builds a tree from `(path under the root, size, modified)`; folders are made as needed.
+    fn tree_of(root: &str, files: &[(&str, u64, i64)]) -> DiskTree {
+        let mut b = DiskTreeBuilder::with_capacity(16, 256);
+        let root_id = b.add_node(NodeId::NONE, root, 0, 0, 0, true);
+        let mut folders = std::collections::HashMap::new();
+        for &(path, size, modified) in files {
+            let mut parent = root_id;
+            let (folder, name) = path.rsplit_once('\\').unwrap_or(("", path));
+            let mut at = String::new();
+            for part in folder.split('\\').filter(|part| !part.is_empty()) {
+                at = format!("{at}\\{part}");
+                parent = *folders
+                    .entry(at.clone())
+                    .or_insert_with(|| b.add_node(parent, part, 0, 0, 0, true));
+            }
+            b.add_node(parent, name, size, size, modified, false);
+        }
+        b.finalize(root_id, root.into(), ScanEngine::ParallelWalk, 0, 0)
+    }
+
+    fn find(tree: &DiskTree, path: &str) -> NodeId {
+        (0..tree.node_count() as u32)
+            .map(NodeId)
+            .find(|&id| tree.full_path(id) == path)
+            .unwrap_or_else(|| panic!("{path} is not in the tree"))
+    }
+
+    #[test]
+    fn search_limits_apply_to_files_only() {
+        let tree = tree_of(
+            r"D:\",
+            &[
+                (r"old\film.mkv", 900, 100),
+                (r"old\notes.txt", 900, 100),
+                (r"new\film.mkv", 900, 500),
+                (r"new\clip.mkv", 10, 100),
+                (r"new\undated.mkv", 900, 0),
+            ],
+        );
+        let filter = SearchFilter {
+            text: String::new(),
+            min_size: 500,
+            modified_before: Some(200),
+            category: Some(FileCategory::Media),
+        };
+        let found = tree.search(&filter, 10);
+        assert_eq!(found.items, [find(&tree, r"D:\old\film.mkv")]);
+        assert_eq!(found.total, 1);
+
+        let filter = SearchFilter {
+            min_size: 1,
+            ..SearchFilter::default()
+        };
+        let found = tree.search(&filter, 2);
+        assert_eq!((found.items.len(), found.total), (2, 5));
+        assert!(tree.search(&SearchFilter::default(), 10).items.is_empty());
+    }
+
+    #[test]
+    fn removing_a_folder_updates_every_total() {
+        let mut tree = tree_of(
+            r"D:\",
+            &[
+                (r"a\b\big.iso", 1000, 0),
+                (r"a\b\c\small.txt", 10, 0),
+                (r"a\keep.txt", 5, 0),
+                ("top.txt", 1, 0),
+            ],
+        );
+        let (a, b) = (find(&tree, r"D:\a"), find(&tree, r"D:\a\b"));
+        let iso = find(&tree, r"D:\a\b\big.iso");
+        tree.remove(b);
+        tree.remove(b);
+        tree.remove(iso);
+        tree.remove(tree.root);
+
+        let root = *tree.node(tree.root);
+        assert_eq!((root.allocated_size, root.logical_size), (6, 6));
+        assert_eq!((root.file_count, root.dir_count), (2, 1));
+        assert_eq!(tree.node(a).file_count, 1);
+        assert_eq!(tree.children(a), [find(&tree, r"D:\a\keep.txt")]);
+        assert_eq!(tree.category_for_node(a), FileCategory::Document);
+        assert!(search_text(&tree, "big").is_empty());
+        assert_eq!(tree.largest_files(10).len(), 2);
+        let stats = tree.extension_stats();
+        assert_eq!(stats.iter().map(|s| s.allocated_size).sum::<u64>(), 6);
+        assert_eq!(stats.iter().map(|s| s.file_count).sum::<u64>(), 2);
+    }
+
+    #[test]
+    fn nested_selection_counts_once() {
+        let tree = tree_of(r"D:\", &[(r"a\b\x.txt", 1, 0), (r"c\y.txt", 1, 0)]);
+        let [a, x, y] = [r"D:\a", r"D:\a\b\x.txt", r"D:\c\y.txt"].map(|p| find(&tree, p));
+        let mut outer = tree.outermost([x, a, y]);
+        outer.sort_by_key(|id| id.0);
+        let mut expected = vec![a, y];
+        expected.sort_by_key(|id| id.0);
+        assert_eq!(outer, expected);
+    }
+
+    #[test]
+    fn cleanup_finds_only_what_can_be_made_again() {
+        let tree = tree_of(
+            r"C:\",
+            &[
+                (r"Users\amy\AppData\Local\Temp\a.tmp", 50, 0),
+                (r"Users\amy\AppData\Local\Temp\sub\b.tmp", 50, 0),
+                (
+                    r"Users\amy\AppData\Local\Google\Chrome\User Data\Default\Cache\f",
+                    90,
+                    0,
+                ),
+                (r"Users\amy\AppData\Local\App\node_modules\x.js", 900, 0),
+                (r"Users\amy\AppData\Local\App\package.json", 1, 0),
+                (r"dev\web\package.json", 1, 0),
+                (r"dev\web\node_modules\x\node_modules\y.js", 80, 0),
+                (r"dev\tool\Cargo.toml", 1, 0),
+                (r"dev\tool\target\tool.exe", 70, 0),
+                (r"photos\target\kid.jpg", 60, 0),
+                (r"Program Files\App\package.json", 1, 0),
+                (r"Program Files\App\node_modules\z.js", 70, 0),
+            ],
+        );
+        let found: Vec<_> = find_cleanup(&tree)
+            .into_iter()
+            .map(|item| (tree.full_path(item.node), item.kind))
+            .collect();
+        let expected = [
+            (r"C:\Users\amy\AppData\Local\Temp", CleanupKind::Temporary),
+            (
+                r"C:\Users\amy\AppData\Local\Google\Chrome\User Data\Default\Cache",
+                CleanupKind::BrowserCache,
+            ),
+            (r"C:\dev\web\node_modules", CleanupKind::Dependencies),
+            (r"C:\dev\tool\target", CleanupKind::BuildOutput),
+        ];
+        assert_eq!(found, expected.map(|(path, kind)| (path.to_string(), kind)));
+    }
+
+    #[test]
+    fn deleting_the_temporary_folder_only_empties_it() {
+        let tree = tree_of(
+            r"C:\",
+            &[
+                (r"Users\amy\AppData\Local\Temp\a.tmp", 50, 0),
+                (r"Windows\explorer.exe", 50, 0),
+                (r"games\g.pak", 50, 0),
+            ],
+        );
+        let ids = [
+            r"C:\Users\amy\AppData\Local\Temp",
+            r"C:\Windows\explorer.exe",
+            r"C:\games",
+        ]
+        .map(|path| find(&tree, path));
+        let mut paths: Vec<_> = tree
+            .deletable(ids)
+            .into_iter()
+            .map(|id| tree.full_path(id))
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [r"C:\Users\amy\AppData\Local\Temp\a.tmp", r"C:\games"]
+        );
+        assert!(tree.deletable([tree.root]).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folder_scan_reports_the_space_a_sparse_file_really_takes() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+        let folder = std::env::temp_dir().join(format!("rusttree-sparse-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = std::fs::File::create(folder.join("sparse.bin")).unwrap();
+        let mut returned = 0u32;
+        // SAFETY: the handle is open and `returned` outlives the call.
+        let sparse = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(sparse, 0, "the temporary folder must be on NTFS");
+        file.set_len(64 << 20).unwrap();
+        drop(file);
+        std::fs::write(folder.join("plain.bin"), [1u8; 5000]).unwrap();
+
+        let tree = scan_path(&folder, ScanOptions::default(), |_| {}).unwrap();
+        let sparse = tree.node(search_text(&tree, "sparse.bin")[0]);
+        let plain = tree.node(search_text(&tree, "plain.bin")[0]);
+        assert_eq!((sparse.logical_size, sparse.allocated_size), (64 << 20, 0));
+        assert!(plain.allocated_size >= 5000 && plain.allocated_size.is_multiple_of(512));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

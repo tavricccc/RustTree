@@ -44,6 +44,15 @@ pub fn dark_theme() -> Theme {
     .with_radius(7.0)
 }
 
+/// `theme` with the denser rows and slightly smaller text of menus.
+pub fn menu_theme(theme: Theme) -> Theme {
+    Theme {
+        font_size: 13.0,
+        row_height: 25.0,
+        ..theme
+    }
+}
+
 /// Window frame behind the cards, toolbar and status bar.
 pub fn frame(theme: &Theme) -> Color {
     Color::hex(if theme.is_dark() { 0x14161a } else { 0xeceef2 })

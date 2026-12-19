@@ -1,44 +1,53 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
+mod filter;
+mod flat_list;
 mod i18n;
+mod menu;
 mod palette;
+mod selection;
+mod settings;
+mod shell;
 mod state;
 mod toolbar;
 mod tree_view;
 mod treemap_view;
 
-use cpui::{App, Appearance, IconName, Locale, Options, Ui};
+use std::path::PathBuf;
+
+use cpui::{App, Bitmap, IconName, Options, Ui};
 use rusttree_core::{format_bytes, format_count};
 
+use settings::{Settings, SettingsFile};
 use state::{AppState, ScanStatus};
 
 struct RustTreeApp {
     state: AppState,
+    /// Absent in tests, which must not touch the user's settings.
+    settings: Option<SettingsFile>,
+    /// Folder given on the command line, scanned as soon as the window is up.
+    startup_scan: Option<PathBuf>,
 }
 
 impl RustTreeApp {
     fn new() -> Self {
         Self {
             state: AppState::new(),
+            settings: None,
+            startup_scan: None,
         }
     }
 }
 
 impl App for RustTreeApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        // Support dropping a folder directly onto the window to scan it.
-        if let Some(dropped) = ui.dropped_files().first().cloned() {
-            let target = if dropped.is_dir() {
-                dropped
-            } else {
-                dropped.parent().map(|p| p.to_path_buf()).unwrap_or(dropped)
-            };
-            let target_str = target.to_string_lossy().into_owned();
-            self.state.custom_folder = Some(target.clone());
-            self.state.selected_target = target_str;
+        if let Some(path) = self.startup_scan.take() {
             let waker = ui.waker();
-            self.state.start_scan(target, waker);
+            self.state.scan_folder(path, waker);
         }
+        self.state.poll_trash();
+        actions::handle_keys(ui, &mut self.state);
 
         // Poll background scan progress/completion and active expand/collapse transitions.
         // Only request continuous repaints while actively scanning or animating (0% idle CPU).
@@ -77,6 +86,11 @@ impl App for RustTreeApp {
             // 3. Minimal Bottom Status Bar (28px).
             show_status_bar(ui, &mut self.state);
         });
+
+        actions::show_trash_dialog(ui, &mut self.state);
+        if let Some(settings) = &mut self.settings {
+            settings.sync(ui, &self.state);
+        }
     }
 }
 
@@ -126,8 +140,22 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
                 .text_color(theme.danger)
                 .truncate()
                 .w_fill();
+        } else if let Some(tree) = &state.tree
+            && state.selection.len() > 1
+            && state.hovered_treemap_node.is_none()
+        {
+            let size = tree
+                .outermost(state.selection.iter())
+                .into_iter()
+                .map(|id| tree.node(id).allocated_size)
+                .sum();
+            ui.text(lang.format_selected(state.selection.len(), &format_bytes(size)))
+                .text_sm()
+                .font_medium()
+                .tabular_nums(true)
+                .w_fill();
         } else if let Some(tree) = &state.tree {
-            let focus_id = state.hovered_treemap_node.or(state.selected_node);
+            let focus_id = state.hovered_treemap_node.or(state.selection.lead());
             if let Some(id) = focus_id
                 && id.index() < tree.node_count()
             {
@@ -194,6 +222,21 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
     }
 }
 
+/// The folder to scan from the command line, as the Explorer menu passes it.
+fn folder_argument(args: impl Iterator<Item = String>) -> Option<PathBuf> {
+    let arg = args.into_iter().find(|arg| !arg.starts_with("--"))?;
+    // Explorer writes a drive as `"C:\"`, whose last quote then reads as part of the path.
+    let path = arg.trim_matches('"');
+    if path.is_empty() {
+        return None;
+    }
+    Some(if path.ends_with(':') {
+        PathBuf::from(format!("{path}\\"))
+    } else {
+        PathBuf::from(path)
+    })
+}
+
 fn main() -> Result<(), cpui::Error> {
     let no_elevate = std::env::args().any(|a| a == "--no-elevate");
     if cfg!(windows)
@@ -205,17 +248,31 @@ fn main() -> Result<(), cpui::Error> {
     }
     // User declined UAC or elevation failed: continue launching in standard mode.
 
-    let options = Options::new("RustTree")
-        .size(1280, 840)
+    let settings_file = SettingsFile::open();
+    let settings = settings_file
+        .as_ref()
+        .map_or_else(Settings::default, |file| file.saved().clone());
+    let mut app = RustTreeApp::new();
+    app.state.apply_settings(&settings);
+    app.settings = settings_file;
+    app.startup_scan = folder_argument(std::env::args().skip(1));
+
+    let icon = Bitmap::from_rgba(64, 64, include_bytes!("../assets/icon-64.rgba").to_vec());
+    let mut options = Options::new("RustTree")
+        .size(settings.window.0, settings.window.1)
         .min_size(880, 580)
+        .maximized(settings.maximized)
         .centered()
         // The toolbar doubles as the title bar; see `toolbar::show_header`.
         .decorations(false)
-        .appearance(Appearance::System)
-        .locale(Locale::zh_tw())
+        .appearance(settings.appearance)
+        .locale(settings.lang.cpui_locale())
         .themes(palette::light_theme(), palette::dark_theme());
+    if let Some(icon) = icon {
+        options = options.icon(icon);
+    }
 
-    cpui::run(options, RustTreeApp::new())
+    cpui::run(options, app)
 }
 
 #[cfg(test)]
@@ -286,6 +343,175 @@ mod title_bar_tests {
 }
 
 #[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    use cpui::{Context, Key, Offscreen, Shortcut};
+    use rusttree_core::{NodeId, ScanOptions, scan_path};
+    use selection::SelectMode;
+    use state::{AppTab, ScanOutput};
+
+    const SIZE: (f32, f32) = (1280.0, 840.0);
+
+    struct Driver {
+        app: RustTreeApp,
+        ctx: Context,
+        canvas: Offscreen,
+    }
+
+    impl Driver {
+        /// The app showing a scan of its own source folder.
+        fn new() -> Self {
+            let mut app = RustTreeApp::new();
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            let tree = scan_path(folder, ScanOptions::default(), |_| {}).expect("scan");
+            app.state.load_scan(ScanOutput::new(tree));
+            let mut driver = Self {
+                app,
+                ctx: Context::new(palette::light_theme()),
+                canvas: Offscreen::new(SIZE.0, SIZE.1, 1.0).expect("offscreen target"),
+            };
+            driver.frame();
+            driver.frame();
+            driver
+        }
+
+        fn frame(&mut self) -> cpui::FrameOutput {
+            self.ctx.frame(&mut self.canvas, &mut self.app)
+        }
+
+        fn press(&mut self, shortcut: Shortcut) -> cpui::FrameOutput {
+            self.ctx.input.push_shortcut(shortcut);
+            let out = self.frame();
+            self.frame();
+            out
+        }
+
+        /// Clicks the middle of row `row` of the tree table.
+        fn click_row(&mut self, row: usize, shift: bool, ctrl: bool) {
+            self.ctx.input.pointer = Some((300.0, 46.0 + 32.0 + 34.0 + 30.0 * row as f32 + 15.0));
+            self.frame();
+            (self.ctx.input.pressed, self.ctx.input.down) = (true, true);
+            self.frame();
+            self.ctx.input.down = false;
+            self.ctx.input.released = true;
+            (self.ctx.input.shift, self.ctx.input.command) = (shift, ctrl);
+            self.frame();
+            (self.ctx.input.shift, self.ctx.input.command) = (false, false);
+            self.frame();
+        }
+
+        fn row(&self, row: usize) -> NodeId {
+            self.app.state.visible_rows[row].node_id
+        }
+    }
+
+    #[test]
+    fn rows_select_with_shift_and_ctrl() {
+        let mut d = Driver::new();
+        assert!(d.app.state.visible_rows.len() >= 3);
+        d.click_row(1, false, false);
+        assert_eq!(d.app.state.selection.single(), Some(d.row(1)));
+        d.click_row(2, false, true);
+        assert_eq!(d.app.state.selection.len(), 2);
+        d.click_row(1, false, true);
+        assert_eq!(d.app.state.selection.single(), Some(d.row(2)));
+        d.click_row(1, true, false);
+        assert_eq!(d.app.state.selection.len(), 1);
+        d.click_row(2, true, false);
+        assert_eq!(d.app.state.selection.len(), 2);
+    }
+
+    #[test]
+    fn keyboard_moves_opens_and_copies() {
+        let mut d = Driver::new();
+        let src = d
+            .app
+            .state
+            .visible_rows
+            .iter()
+            .position(|row| row.has_children && row.depth == 1)
+            .expect("the source folder");
+        for _ in 0..src {
+            d.press(Shortcut::new(Key::Down));
+        }
+        assert_eq!(d.app.state.selection.single(), Some(d.row(src)));
+
+        let closed = d.app.state.visible_rows.len();
+        d.press(Shortcut::new(Key::Right));
+        assert!(d.app.state.visible_rows.len() > closed);
+        d.press(Shortcut::new(Key::Right));
+        assert_eq!(d.app.state.selection.single(), Some(d.row(src + 1)));
+        d.press(Shortcut::new(Key::Left));
+        assert_eq!(d.app.state.selection.single(), Some(d.row(src)));
+
+        let copied = d.press(Shortcut::command('c')).clipboard;
+        assert!(copied.is_some_and(|text| text.ends_with("src")));
+    }
+
+    #[test]
+    fn delete_asks_first_and_never_for_protected_items() {
+        let mut d = Driver::new();
+        d.press(Shortcut::new(Key::Delete));
+        assert!(
+            d.app.state.trash_request.is_empty(),
+            "the scanned folder stays"
+        );
+
+        let item = d.row(1);
+        d.app
+            .state
+            .selection
+            .click(item, SelectMode::Only, Vec::new);
+        d.press(Shortcut::new(Key::Delete));
+        assert_eq!(d.app.state.trash_request, [item]);
+        assert!(
+            !d.app.state.is_trashing(),
+            "nothing moves before the answer"
+        );
+        // The dialog holds the keyboard.
+        d.press(Shortcut::new(Key::Down));
+        assert_eq!(d.app.state.selection.single(), Some(item));
+        d.press(Shortcut::new(Key::Escape));
+        assert!(!d.app.state.is_trashing());
+    }
+
+    #[test]
+    fn typing_in_the_search_field_leaves_the_selection_alone() {
+        let mut d = Driver::new();
+        let before = d.app.state.selection.lead();
+        d.press(Shortcut::command('f'));
+        d.ctx.input.text.push_str("rs");
+        d.frame();
+        d.frame();
+        assert_eq!(d.app.state.search_query, "rs");
+        assert!(d.app.state.search_results.total > 3);
+        d.press(Shortcut::new(Key::Delete));
+        d.press(Shortcut::command('a'));
+        assert_eq!(d.app.state.selection.lead(), before);
+        assert!(d.app.state.trash_request.is_empty());
+    }
+
+    #[test]
+    fn every_view_draws() {
+        let mut d = Driver::new();
+        for tab in [AppTab::FileTypes, AppTab::Largest, AppTab::Cleanup] {
+            d.app.state.active_tab = tab;
+            d.frame();
+            d.frame();
+        }
+    }
+
+    #[test]
+    fn explorer_arguments_become_folders() {
+        let parse = |args: &[&str]| folder_argument(args.iter().map(|s| s.to_string()));
+        assert_eq!(parse(&["--no-elevate"]), None);
+        assert_eq!(parse(&["--no-elevate", "C:\""]), Some("C:\\".into()));
+        assert_eq!(parse(&["C:\\\""]), Some("C:\\".into()));
+        assert_eq!(parse(&[r"D:\my files"]), Some(r"D:\my files".into()));
+    }
+}
+
+#[cfg(test)]
 mod preview {
     use super::*;
     use cpui::{Context, Offscreen};
@@ -315,13 +541,30 @@ mod preview {
             ("empty", palette::light_theme()),
             ("light", palette::light_theme()),
             ("dark", palette::dark_theme()),
+            ("menu", palette::light_theme()),
+            ("menu_dark", palette::dark_theme()),
+            ("dialog", palette::light_theme()),
+            ("filter", palette::light_theme()),
+            ("cleanup", palette::light_theme()),
             ("filtered", palette::light_theme()),
         ] {
-            if name == "light" {
-                app.state.load_tree(tree.take().expect("loaded once"));
-            }
-            if name == "filtered" {
-                app.state.toggle_highlighted_ext(0);
+            match name {
+                "light" => app
+                    .state
+                    .load_scan(state::ScanOutput::new(tree.take().expect("loaded once"))),
+                "filter" => {
+                    app.state.limits.min_size = Some(filter::MinSize::Mb100);
+                    app.state.update_search();
+                }
+                "cleanup" => {
+                    app.state.clear_search();
+                    app.state.active_tab = state::AppTab::Cleanup;
+                }
+                "filtered" => {
+                    app.state.active_tab = state::AppTab::Tree;
+                    app.state.toggle_highlighted_ext(0);
+                }
+                _ => {}
             }
             let mut canvas = Offscreen::new(w, h, 1.5).expect("offscreen target");
             let mut ctx = Context::new(theme);
@@ -335,6 +578,29 @@ mod preview {
                 started.elapsed()
             );
             assert!(started.elapsed() < Duration::from_secs(10));
+            match name {
+                "menu" | "menu_dark" => {
+                    ctx.input.pointer = Some((320.0, 190.0));
+                    ctx.frame(&mut canvas, &mut app);
+                    ctx.input.secondary = true;
+                }
+                "dialog" => ctx
+                    .input
+                    .push_shortcut(cpui::Shortcut::new(cpui::Key::Delete)),
+                "filter" => {
+                    app.state.focus_search = true;
+                    ctx.frame(&mut canvas, &mut app);
+                    ctx.input.push_key(cpui::Key::Tab);
+                    ctx.frame(&mut canvas, &mut app);
+                    ctx.input.push_key(cpui::Key::Enter);
+                }
+                _ => {}
+            }
+            // Long enough for menus and dialogs to finish fading in.
+            for _ in 0..30 {
+                ctx.frame(&mut canvas, &mut app);
+                std::thread::sleep(Duration::from_millis(10));
+            }
             write_bmp(&format!("{out}/{name}.bmp"), canvas.snapshot());
         }
     }

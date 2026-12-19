@@ -1,22 +1,18 @@
-use cpui::{
-    Color, CursorIcon, Font, FontWeight, IconName, Painter, Path, Rect, Sizing, StrokeStyle, Ui,
-};
-use rusttree_core::{DiskTree, FileCategory, NodeId, TreemapRect, format_bytes};
+use cpui::{Color, CursorIcon, Font, FontWeight, Painter, Path, Rect, Sizing, StrokeStyle, Ui};
+use rusttree_core::{DiskTree, FileCategory, TreemapRect, format_bytes};
 
+use crate::actions::{Action, Actions, apply};
 use crate::i18n::Lang;
+use crate::menu::item_menu;
 use crate::palette;
-use crate::state::{AppState, open_in_explorer};
+use crate::selection::{SelectMode, Selection};
+use crate::state::AppState;
 use crate::tree_view::card;
 
 pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
     let pointer = ui.pointer();
     let lang = state.lang;
-    let tr = lang.tr();
-
-    let mut zoom_up = false;
-    let mut zoom_to: Option<NodeId> = None;
-    let mut open_explorer_path: Option<String> = None;
-    let mut copy_path: Option<String> = None;
+    let mut actions = Actions::new();
 
     card(ui, |ui| {
         show_legend(ui, lang);
@@ -58,7 +54,7 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                 };
 
                 let mut hovered_outline: Option<Rect> = None;
-                let mut selected_outline: Option<Rect> = None;
+                let mut selected_outlines: Vec<Rect> = Vec::new();
 
                 for r in &state.treemap_layout.rects {
                     let tile = Rect::new(r.x, r.y, r.w, r.h);
@@ -93,8 +89,8 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                         if is_hovered {
                             hovered_outline = Some(tile);
                         }
-                        if state.selected_node.is_some_and(|id| covers(tree, r, id)) {
-                            selected_outline = Some(tile);
+                        if is_selected(&state.selection, tree, r) {
+                            selected_outlines.push(tile);
                         }
                     }
                 }
@@ -102,7 +98,7 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
                 if let Some(tile) = hovered_outline {
                     stroke_inside(p, tile, 1.0, t.foreground.alpha(0.45));
                 }
-                if let Some(tile) = selected_outline {
+                for tile in selected_outlines {
                     stroke_inside(p, tile, 1.5, t.accent);
                 }
             });
@@ -111,73 +107,33 @@ pub fn show_treemap_panel(ui: &mut Ui<'_>, state: &mut AppState) {
             ui.set_cursor(CursorIcon::Pointer);
         }
 
-        // Click / double-click handling.
-        if canvas_resp.double_clicked()
-            && let Some(hit_id) = state.hovered_treemap_node
+        if let Some(hit_id) = state.hovered_treemap_node
             && let Some(tree) = &state.tree
         {
-            state.selected_node = Some(hit_id);
-            let node = tree.node(hit_id);
-            if node.is_dir {
-                zoom_to = Some(hit_id);
-            } else if !node.parent.is_none() && state.treemap_root != Some(node.parent) {
-                zoom_to = Some(node.parent);
+            if canvas_resp.double_clicked() {
+                actions.push(Action::Select(hit_id, SelectMode::Only));
+                let node = tree.node(hit_id);
+                let folder = if node.is_dir { hit_id } else { node.parent };
+                if !folder.is_none() && state.treemap_root != Some(folder) {
+                    actions.push(Action::Zoom(folder));
+                }
+            } else if canvas_resp.clicked() {
+                // The tiles have no order, so Shift adds to the selection as Ctrl does.
+                let input = ui.input();
+                let mode = SelectMode::of_click(false, input.shift || input.command);
+                actions.push(Action::Select(hit_id, mode));
+            } else if canvas_resp.secondary_clicked() {
+                actions.push(Action::Select(hit_id, SelectMode::ForMenu));
             }
-        } else if (canvas_resp.clicked() || canvas_resp.secondary_clicked())
-            && let Some(hit_id) = state.hovered_treemap_node
-        {
-            state.selected_node = Some(hit_id);
         }
 
-        // Right-click localized context menu on treemap.
-        let ctx_target = state.hovered_treemap_node.or(state.selected_node);
-        if let (Some(tree), Some(target_id)) = (&state.tree, ctx_target) {
-            let target_node = tree.node(target_id);
-            let can_zoom_up = state.treemap_root.is_some_and(|r| r != tree.root);
-            ui.context_menu(&canvas_resp).children(|ui| {
-                if target_node.is_dir && ui.menu_item(tr.menu_zoom).icon(IconName::ZoomIn).clicked()
-                {
-                    zoom_to = Some(target_id);
-                }
-                if can_zoom_up
-                    && ui
-                        .menu_item(tr.menu_zoom_up)
-                        .icon(IconName::ArrowUp)
-                        .clicked()
-                {
-                    zoom_up = true;
-                }
-                if ui
-                    .menu_item(tr.menu_open_explorer)
-                    .icon(IconName::ExternalLink)
-                    .clicked()
-                {
-                    open_explorer_path = Some(tree.full_path(target_id));
-                }
-                if ui
-                    .menu_item(tr.menu_copy_path)
-                    .icon(IconName::Copy)
-                    .clicked()
-                {
-                    copy_path = Some(tree.full_path(target_id));
-                }
-            });
+        // The right click selected its tile, and the pointer may be anywhere once the menu is open.
+        if let Some(id) = state.selection.lead() {
+            item_menu(ui, state, &canvas_resp, id, &mut actions);
         }
     });
 
-    if zoom_up {
-        state.zoom_treemap_up();
-    }
-    if let Some(id) = zoom_to {
-        state.zoom_treemap(id);
-    }
-    if let Some(path) = open_explorer_path {
-        open_in_explorer(&path);
-    }
-    if let Some(path) = copy_path {
-        ui.copy_text(&path);
-        state.set_notice(state.lang.tr().notice_copied);
-    }
+    apply(ui, state, actions);
 }
 
 const TILE_RADIUS: f32 = 3.0;
@@ -188,11 +144,11 @@ fn tile_radius(r: &TreemapRect) -> f32 {
     TILE_RADIUS.min(r.w.min(r.h) * 0.2)
 }
 
-/// True when `id` is the rect's folder or any folder joined into its header.
-fn covers(tree: &DiskTree, r: &TreemapRect, id: NodeId) -> bool {
+/// True when the rect's item, or any folder joined into its header, is selected.
+fn is_selected(selection: &Selection, tree: &DiskTree, r: &TreemapRect) -> bool {
     let mut at = r.node_id;
     loop {
-        if at == id {
+        if selection.contains(at) {
             return true;
         }
         if at == r.chain_head || at.is_none() {

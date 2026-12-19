@@ -73,7 +73,10 @@ pub fn list_volumes() -> Vec<VolumeInfo> {
             );
 
             let (label, fs_type) = if vol_ok != 0 {
-                (utf16_nul_to_string(&label_buf), utf16_nul_to_string(&fs_buf))
+                (
+                    utf16_nul_to_string(&label_buf),
+                    utf16_nul_to_string(&fs_buf),
+                )
             } else {
                 (String::new(), String::new())
             };
@@ -163,18 +166,10 @@ pub fn try_relaunch_elevated() -> bool {
             continue;
         }
         params.push(' ');
-        if arg.contains(' ') || arg.contains('"') {
-            params.push('"');
-            params.push_str(&arg.replace('"', "\\\""));
-            params.push('"');
-        } else {
-            params.push_str(&arg);
-        }
+        params.push_str(&quote_argument(&arg));
     }
 
-    let to_wide = |s: &OsStr| -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    };
+    let to_wide = |s: &OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
 
     let verb = to_wide(OsStr::new("runas"));
     let file = to_wide(exe.as_os_str());
@@ -191,6 +186,34 @@ pub fn try_relaunch_elevated() -> bool {
         )
     };
     (ret as isize) > 32
+}
+
+/// Quotes one command line argument so that the started program reads it back unchanged.
+/// Backslashes count as escapes only in front of a quote, such as the closing one of `C:\\`.
+#[cfg(windows)]
+fn quote_argument(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            let escapes = if c == '"' {
+                backslashes * 2 + 1
+            } else {
+                backslashes
+            };
+            out.extend(std::iter::repeat_n('\\', escapes));
+            backslashes = 0;
+            out.push(c);
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
 }
 
 #[cfg(not(windows))]
@@ -214,4 +237,18 @@ pub fn is_elevated() -> bool {
 #[cfg(not(windows))]
 pub fn try_relaunch_elevated() -> bool {
     false
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::quote_argument;
+
+    #[test]
+    fn arguments_survive_the_command_line() {
+        assert_eq!(quote_argument(r"C:\"), r"C:\");
+        assert_eq!(quote_argument(r"D:\my files"), r#""D:\my files""#);
+        assert_eq!(quote_argument(r"D:\my files\"), r#""D:\my files\\""#);
+        assert_eq!(quote_argument(r#"a "b""#), r#""a \"b\"""#);
+        assert_eq!(quote_argument(""), r#""""#);
+    }
 }

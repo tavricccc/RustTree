@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::{NodeId, ScanEngine};
@@ -18,6 +18,8 @@ pub struct FileNode {
     pub dir_count: u32,
     pub modified_ts: i64,
     pub is_dir: bool,
+    /// Set by [`DiskTree::remove`]. The node keeps its place so that ids stay valid.
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +53,34 @@ impl SortOrder {
             SortOrder::Desc => SortOrder::Asc,
         }
     }
+}
+
+/// What [`DiskTree::search`] looks for. Limits left at their default match everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchFilter {
+    pub text: String,
+    /// Least space on disk, in bytes.
+    pub min_size: u64,
+    /// Unix time; matches files last modified before it.
+    pub modified_before: Option<i64>,
+    pub category: Option<FileCategory>,
+}
+
+impl SearchFilter {
+    pub fn has_limits(&self) -> bool {
+        self.min_size > 0 || self.modified_before.is_some() || self.category.is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && !self.has_limits()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchResults {
+    pub items: Vec<NodeId>,
+    /// Number of matches, including those beyond the limit.
+    pub total: usize,
 }
 
 pub const NO_EXT_LABEL: &str = "(no ext)";
@@ -291,7 +321,7 @@ impl DiskTree {
         let mut files: Vec<NodeId> = (0..self.nodes.len())
             .filter_map(|i| {
                 let n = &self.nodes[i];
-                if !n.is_dir {
+                if !n.is_dir && !n.removed {
                     Some(NodeId(i as u32))
                 } else {
                     None
@@ -299,15 +329,7 @@ impl DiskTree {
             })
             .collect();
 
-        let cmp_desc = |a: &NodeId, b: &NodeId| -> Ordering {
-            let na = &self.nodes[a.index()];
-            let nb = &self.nodes[b.index()];
-            nb.allocated_size
-                .cmp(&na.allocated_size)
-                .then_with(|| nb.logical_size.cmp(&na.logical_size))
-                .then_with(|| a.0.cmp(&b.0))
-        };
-
+        let cmp_desc = |a: &NodeId, b: &NodeId| self.cmp_larger_first(*a, *b);
         if files.len() > limit {
             files.select_nth_unstable_by(limit, cmp_desc);
             files.truncate(limit);
@@ -316,45 +338,169 @@ impl DiskTree {
         files
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Vec<NodeId> {
-        let query = query.trim();
-        if query.is_empty() || limit == 0 || self.nodes.is_empty() {
-            return Vec::new();
+    /// Items matching `filter`, largest first. At most `limit` are returned, with the total count.
+    pub fn search(&self, filter: &SearchFilter, limit: usize) -> SearchResults {
+        if filter.is_empty() || limit == 0 || self.nodes.is_empty() {
+            return SearchResults::default();
         }
 
-        let is_ascii = query.is_ascii();
-        let needle_lower = query.to_lowercase();
-        let needle_bytes = needle_lower.as_bytes();
-
-        let mut matches: Vec<NodeId> = Vec::new();
-        for i in 0..self.nodes.len() {
-            let id = NodeId(i as u32);
-            let name = self.name(id);
-            let matched = if is_ascii {
-                contains_ascii_case_insensitive(name.as_bytes(), needle_bytes)
+        let text = filter.text.trim();
+        let is_ascii = text.is_ascii();
+        let needle_lower = text.to_lowercase();
+        let name_matches = |name: &str| {
+            if is_ascii {
+                contains_ascii_case_insensitive(name.as_bytes(), needle_lower.as_bytes())
             } else {
                 name.to_lowercase().contains(&needle_lower)
-            };
-            if matched {
-                matches.push(id);
             }
-        }
-
-        let cmp_desc = |a: &NodeId, b: &NodeId| -> Ordering {
-            let na = &self.nodes[a.index()];
-            let nb = &self.nodes[b.index()];
-            nb.allocated_size
-                .cmp(&na.allocated_size)
-                .then_with(|| nb.logical_size.cmp(&na.logical_size))
-                .then_with(|| a.0.cmp(&b.0))
         };
 
-        if matches.len() > limit {
+        let mut matches: Vec<NodeId> = (0..self.nodes.len() as u32)
+            .map(NodeId)
+            .filter(|&id| {
+                let node = self.node(id);
+                !node.removed && self.passes_limits(id, filter) && name_matches(self.name(id))
+            })
+            .collect();
+        let total = matches.len();
+
+        let cmp_desc = |a: &NodeId, b: &NodeId| self.cmp_larger_first(*a, *b);
+        if total > limit {
             matches.select_nth_unstable_by(limit, cmp_desc);
             matches.truncate(limit);
         }
         matches.sort_unstable_by(cmp_desc);
-        matches
+        SearchResults {
+            items: matches,
+            total,
+        }
+    }
+
+    /// Everything in `filter` but the text. These describe files, so folders never pass them.
+    fn passes_limits(&self, id: NodeId, filter: &SearchFilter) -> bool {
+        if !filter.has_limits() {
+            return true;
+        }
+        let node = self.node(id);
+        !node.is_dir
+            && node.allocated_size >= filter.min_size
+            && filter
+                .modified_before
+                .is_none_or(|ts| node.modified_ts > 0 && node.modified_ts < ts)
+            && filter
+                .category
+                .is_none_or(|category| self.category_for_node(id) == category)
+    }
+
+    fn cmp_larger_first(&self, a: NodeId, b: NodeId) -> Ordering {
+        let (na, nb) = (self.node(a), self.node(b));
+        nb.allocated_size
+            .cmp(&na.allocated_size)
+            .then_with(|| nb.logical_size.cmp(&na.logical_size))
+            .then_with(|| a.0.cmp(&b.0))
+    }
+
+    /// Whether `id` is `ancestor` or lies inside it.
+    pub fn is_within(&self, id: NodeId, ancestor: NodeId) -> bool {
+        let mut at = id;
+        while !at.is_none() {
+            if at == ancestor {
+                return true;
+            }
+            at = self.node(at).parent;
+        }
+        false
+    }
+
+    /// `ids` without those inside another one of them, so that their sizes can be added up.
+    pub fn outermost(&self, ids: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
+        let all: HashSet<NodeId> = ids.into_iter().collect();
+        let mut out: Vec<NodeId> = all
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let mut at = self.node(id).parent;
+                while !at.is_none() {
+                    if all.contains(&at) {
+                        return false;
+                    }
+                    at = self.node(at).parent;
+                }
+                true
+            })
+            .collect();
+        out.sort_unstable_by_key(|id| id.0);
+        out
+    }
+
+    /// Takes an item that no longer exists on disk, with everything in it, out of the tree and
+    /// every total. The root cannot be removed.
+    pub fn remove(&mut self, id: NodeId) {
+        if id == self.root || self.node(id).removed {
+            return;
+        }
+
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            stack.extend(self.children(at));
+            let node = &mut self.nodes[at.index()];
+            node.removed = true;
+            if !node.is_dir
+                && let Some(stat) = self.ext_stats.get_mut(node.ext_id as usize)
+            {
+                stat.allocated_size -= node.allocated_size;
+                stat.logical_size -= node.logical_size;
+                stat.file_count -= 1;
+            }
+        }
+
+        let gone = self.nodes[id.index()];
+        self.unlink(id);
+        let (files, dirs) = if gone.is_dir {
+            (gone.file_count, gone.dir_count + 1)
+        } else {
+            (1, 0)
+        };
+        let mut at = gone.parent;
+        while !at.is_none() {
+            let ext_id = self.dominant_ext(at);
+            let node = &mut self.nodes[at.index()];
+            node.allocated_size -= gone.allocated_size;
+            node.logical_size -= gone.logical_size;
+            node.file_count -= files;
+            node.dir_count -= dirs;
+            node.ext_id = ext_id;
+            at = node.parent;
+        }
+    }
+
+    fn unlink(&mut self, id: NodeId) {
+        let FileNode {
+            parent,
+            next_sibling,
+            ..
+        } = self.nodes[id.index()];
+        if self.node(parent).first_child == id {
+            self.nodes[parent.index()].first_child = next_sibling;
+            return;
+        }
+        let before = self
+            .children(parent)
+            .into_iter()
+            .find(|&child| self.node(child).next_sibling == id);
+        if let Some(before) = before {
+            self.nodes[before.index()].next_sibling = next_sibling;
+        }
+    }
+
+    /// The extension of a folder's heaviest child, which decides its color.
+    fn dominant_ext(&self, id: NodeId) -> u16 {
+        self.children(id)
+            .into_iter()
+            .map(|child| self.node(child))
+            .filter(|child| child.ext_id != DIR_EXT_ID)
+            .max_by_key(|child| (child.allocated_size, child.logical_size))
+            .map_or(DIR_EXT_ID, |child| child.ext_id)
     }
 
     /// Category of a file, or of a directory's dominant (largest-child) content.
@@ -496,6 +642,7 @@ impl DiskTreeBuilder {
             dir_count: 0,
             modified_ts,
             is_dir,
+            removed: false,
         });
 
         if !parent.is_none() {
