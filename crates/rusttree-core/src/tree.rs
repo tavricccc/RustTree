@@ -57,59 +57,59 @@ pub const NO_EXT_LABEL: &str = "(no ext)";
 const OTHER_EXT_LABEL: &str = "(other)";
 const MAX_INTERNED_EXTS: usize = (u16::MAX as usize) - 2;
 const DIR_EXT_ID: u16 = u16::MAX;
-const DIR_COLOR_RGB: u32 = 0x4E607A;
-const DEFAULT_FILE_COLOR_RGB: u32 = 0x64748B;
+const DIR_COLOR_RGB: u32 = 0x526071;
+const DEFAULT_FILE_COLOR_RGB: u32 = 0x647080;
 
-/// Curated modern minimalist color palette grouped by file category.
+/// Curated editorial data-viz palette grouped by file category (no violet/neon).
 pub fn color_for_extension(ext: &str) -> u32 {
     match ext {
-        // Video - warm coral red
+        // Video - terracotta coral
         "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
-        | "ts" | "m2ts" | "vob" | "3gp" | "ogv" | "asf" => 0xE05A47,
+        | "ts" | "m2ts" | "vob" | "3gp" | "ogv" | "asf" => 0xC85A4A,
 
-        // Audio - amber orange
+        // Audio - warm ochre
         "mp3" | "flac" | "wav" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" | "alac"
-        | "mid" | "midi" | "ape" | "ac3" => 0xE68A3E,
+        | "mid" | "midi" | "ape" | "ac3" => 0xC9863B,
 
-        // Image - warm gold
+        // Image - muted sand gold
         "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "svg" | "tif" | "tiff" | "ico"
         | "psd" | "raw" | "cr2" | "nef" | "arw" | "heic" | "heif" | "avif" | "exr" | "dds"
-        | "tga" | "ai" | "eps" => 0xD9A441,
+        | "tga" | "ai" | "eps" => 0xB8983E,
 
-        // Archive / Package - soft violet
+        // Archive / Package - steel cerulean
         "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "lz4" | "cab"
         | "msi" | "nupkg" | "whl" | "jar" | "war" | "apk" | "deb" | "rpm" | "crate" | "vsix" => {
-            0x8B6CE8
+            0x3B7EA1
         }
 
-        // Executable / Binary / Native Lib - cobalt blue
+        // Executable / Binary / Native Lib - slate cobalt
         "exe" | "dll" | "sys" | "so" | "dylib" | "bin" | "pdb" | "lib" | "a" | "o" | "obj"
         | "rlib" | "rmeta" | "wasm" | "com" | "scr" | "ocx" | "drv" | "node" | "elf" | "efi" => {
-            0x4F86E8
+            0x3A6EA5
         }
 
-        // Code / Text / Config - teal
+        // Code / Text / Config - pine teal
         "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "cxx" | "cs" | "java" | "kt" | "kts" | "py"
         | "pyi" | "js" | "mjs" | "cjs" | "jsx" | "tsx" | "go" | "rb" | "php" | "swift" | "sh"
         | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "html" | "htm" | "css" | "scss" | "less"
         | "json" | "jsonc" | "yaml" | "yml" | "toml" | "xml" | "ini" | "cfg" | "conf" | "txt"
         | "md" | "markdown" | "log" | "sql" | "lock" | "lua" | "zig" | "vue" | "svelte" => {
-            0x38A89D
+            0x2E8A7E
         }
 
-        // Document - sage green
+        // Document - forest sage
         "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
         | "rtf" | "epub" | "csv" | "tsv" | "one" | "pages" | "numbers" | "key" | "tex" => {
-            0x52A668
+            0x4B8B5E
         }
 
-        // Disk Image / VM / Database / Game Assets - rose magenta
+        // Disk Image / VM / Database / Game Assets - rust copper
         "iso" | "img" | "vhd" | "vhdx" | "vmdk" | "vdi" | "qcow2" | "wim" | "esd" | "dmg"
         | "ova" | "ovf" | "db" | "sqlite" | "sqlite3" | "mdb" | "ldf" | "mdf" | "bak" | "pak"
-        | "vpk" | "wad" | "cas" | "ucas" | "utoc" | "binlog" => 0xD65D9A,
+        | "vpk" | "wad" | "cas" | "ucas" | "utoc" | "binlog" => 0xB35C44,
 
         // No extension - deeper slate
-        NO_EXT_LABEL => 0x586578,
+        NO_EXT_LABEL => 0x5B6777,
 
         // System / Other - clean neutral slate
         _ => DEFAULT_FILE_COLOR_RGB,

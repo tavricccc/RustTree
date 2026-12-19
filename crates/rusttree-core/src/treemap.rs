@@ -9,6 +9,10 @@ pub struct TreemapRect {
     pub h: f32,
     pub color_rgb: u32,
     pub depth: u8,
+    /// True when this directory rect has children laid out inside it below `header_h`.
+    pub is_container: bool,
+    /// Reserved top header strip height (in px) for container directories so labels never overlap children.
+    pub header_h: f32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -16,10 +20,13 @@ pub struct TreemapLayout {
     pub rects: Vec<TreemapRect>,
 }
 
-const MAX_DEPTH: u8 = 3;
-const MIN_RECT_DIM: f32 = 4.0;
-const MIN_SUBDIVIDE_DIM: f32 = 12.0;
-const SIBLING_GAP: f32 = 1.0;
+const MAX_DEPTH: u8 = 2;
+const MIN_RECT_DIM: f32 = 8.0;
+const MIN_CONTAINER_W: f32 = 96.0;
+const MIN_CONTAINER_H: f32 = 48.0;
+const CONTAINER_HEADER_H: f32 = 20.0;
+const CONTAINER_PAD: f32 = 3.0;
+const SIBLING_GAP: f32 = 2.0;
 
 impl TreemapLayout {
     pub fn compute(
@@ -216,6 +223,19 @@ fn layout_children(
 
         let node = tree.node(nid);
         let color_rgb = tree.color_for_node(nid);
+        let will_subdivide = node.is_dir
+            && !node.first_child.is_none()
+            && depth + 1 < MAX_DEPTH
+            && cw >= MIN_CONTAINER_W
+            && ch >= MIN_CONTAINER_H
+            && out.len() + 1 < max_rects;
+
+        let header_h = if will_subdivide {
+            CONTAINER_HEADER_H
+        } else {
+            0.0
+        };
+
         out.push(TreemapRect {
             node_id: nid,
             x: cx,
@@ -224,19 +244,15 @@ fn layout_children(
             h: ch,
             color_rgb,
             depth,
+            is_container: will_subdivide,
+            header_h,
         });
 
-        if node.is_dir
-            && depth + 1 < MAX_DEPTH
-            && cw >= MIN_SUBDIVIDE_DIM
-            && ch >= MIN_SUBDIVIDE_DIM
-            && out.len() < max_rects
-        {
-            let pad = 1.5f32;
-            let inner_x = cx + pad;
-            let inner_y = cy + pad;
-            let inner_w = cw - pad * 2.0;
-            let inner_h = ch - pad * 2.0;
+        if will_subdivide {
+            let inner_x = cx + CONTAINER_PAD;
+            let inner_y = cy + header_h + 1.0;
+            let inner_w = cw - CONTAINER_PAD * 2.0;
+            let inner_h = ch - header_h - CONTAINER_PAD - 1.0;
             if inner_w >= MIN_RECT_DIM && inner_h >= MIN_RECT_DIM {
                 layout_children(
                     tree,

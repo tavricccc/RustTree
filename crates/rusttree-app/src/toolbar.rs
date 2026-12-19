@@ -1,34 +1,31 @@
 use std::path::PathBuf;
 
-use cpui::{FileDialog, IconName, Rect, Sizing, Tone, Ui};
-use rusttree_core::{ScanEngine, format_bytes, format_count};
+use cpui::{Appearance, FileDialog, IconName, Rect, Sizing, Ui};
+use rusttree_core::format_bytes;
 
-use crate::state::{AppState, ScanStatus};
+use crate::state::{AppState, AppTab, ScanStatus};
 
-pub fn show_toolbar(ui: &mut Ui<'_>, state: &mut AppState) {
+pub fn show_header(ui: &mut Ui<'_>, state: &mut AppState) {
     let theme = ui.theme();
+    let lang = state.lang;
+    let tr = lang.tr();
     let mut trigger_scan: Option<PathBuf> = None;
 
-    // Build volume/target dropdown options.
+    // Build volume/target dropdown options cleanly: "C:\ · 416 / 930 GB".
     let mut options: Vec<(String, String)> = state
         .volumes
         .iter()
         .map(|v| {
-            let fs = if v.fs_type.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", v.fs_type)
-            };
-            let cap = if v.total_bytes > 0 {
+            let label = if v.total_bytes > 0 {
                 format!(
-                    " · {} / {}",
+                    "{} · {} / {}",
+                    v.path,
                     format_bytes(v.used_bytes),
                     format_bytes(v.total_bytes)
                 )
             } else {
-                String::new()
+                v.path.clone()
             };
-            let label = format!("{}{}{}", v.path, fs, cap);
             (v.path.clone(), label)
         })
         .collect();
@@ -51,245 +48,153 @@ pub fn show_toolbar(ui: &mut Ui<'_>, state: &mut AppState) {
         trigger_scan = Some(chosen);
     }
 
-    ui.row()
-        .w_fill()
-        .h(44)
-        .px(12)
-        .gap(8)
-        .bg(theme.surface)
-        .children(|ui| {
-            // Volume selector dropdown.
-            ui.select(&mut state.selected_target, &options)
-                .small()
-                .w(235);
-
-            // Native folder picker button.
-            if ui
-                .button("Folder…")
-                .outline()
-                .small()
-                .icon(IconName::Folder)
-                .clicked()
-            {
-                ui.show_file_dialog(
-                    "pick_folder",
-                    FileDialog::open_folder().title("Select folder to scan"),
-                );
-            }
-
-            // Scan / Stop primary action button.
-            if state.is_scanning() {
-                if ui
-                    .button("Stop")
-                    .danger()
+    ui.column().w_fill().bg(theme.surface).children(|ui| {
+        // Single unified 48px header bar with 16px horizontal padding.
+        ui.row()
+            .w_fill()
+            .h(48)
+            .px(16)
+            .gap(10)
+            .children(|ui| {
+                // Left: drive selector + icon-only folder picker + primary Scan/Stop button.
+                ui.select(&mut state.selected_target, &options)
                     .small()
-                    .icon(IconName::Stop)
+                    .w(215);
+
+                if ui
+                    .button(tr.choose_folder)
+                    .outline()
+                    .small()
+                    .icon(IconName::Folder)
+                    .icon_only()
+                    .tooltip(tr.choose_folder)
                     .clicked()
                 {
-                    state.cancel_scan();
+                    ui.show_file_dialog(
+                        "pick_folder",
+                        FileDialog::open_folder().title(tr.select_folder_dialog),
+                    );
                 }
-            } else if ui
-                .button("Scan")
-                .primary()
-                .small()
-                .icon(IconName::Play)
-                .clicked()
-            {
-                trigger_scan = Some(PathBuf::from(&state.selected_target));
-            }
 
-            ui.vertical_separator();
+                if state.is_scanning() {
+                    if ui
+                        .button(tr.stop)
+                        .danger()
+                        .small()
+                        .icon(IconName::Stop)
+                        .clicked()
+                    {
+                        state.cancel_scan();
+                    }
+                } else if ui
+                    .button(tr.scan)
+                    .primary()
+                    .small()
+                    .icon(IconName::Play)
+                    .clicked()
+                {
+                    trigger_scan = Some(PathBuf::from(&state.selected_target));
+                }
 
-            // Compact search input.
-            let search = ui
-                .text_input(&mut state.search_query)
-                .placeholder("Search files…")
-                .icon(IconName::Search)
-                .clearable()
-                .small()
-                .w(210)
-                .response();
-            if search.changed() {
-                state.update_search();
-            }
+                // Center: clean flexible search input.
+                let search = ui
+                    .text_input(&mut state.search_query)
+                    .placeholder(tr.search_placeholder)
+                    .icon(IconName::Search)
+                    .clearable()
+                    .small()
+                    .w_fill()
+                    .response();
+                if search.changed() {
+                    state.update_search();
+                }
 
-            ui.spacer();
+                // Right: segmented view switcher + icon-only theme toggle.
+                ui.segmented(&mut state.active_tab)
+                    .small()
+                    .aria_label(tr.view_mode_aria)
+                    .children(|group| {
+                        group.item(AppTab::Tree, tr.tab_tree);
+                        group.item(AppTab::FileTypes, tr.tab_types);
+                        group.item(AppTab::Largest, tr.tab_largest);
+                    });
 
-            // Subtle engine + elapsed time badge when a scan result exists.
-            if let Some(tree) = &state.tree {
-                let engine_tone = match tree.engine {
-                    ScanEngine::NtfsMft => Tone::Accent,
-                    ScanEngine::ParallelWalk => Tone::Neutral,
+                let theme_icon = match state.appearance {
+                    Appearance::System => IconName::Monitor,
+                    Appearance::Light => IconName::Sun,
+                    Appearance::Dark => IconName::Moon,
                 };
-                ui.badge(tree.engine.label()).tone(engine_tone);
-                let secs = tree.elapsed_ms as f64 / 1000.0;
-                ui.text(format_args!("{secs:.2}s"))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true);
-            }
+                if ui
+                    .button(tr.theme_aria)
+                    .ghost()
+                    .small()
+                    .icon(theme_icon)
+                    .icon_only()
+                    .tooltip(lang.appearance_tooltip(state.appearance))
+                    .clicked()
+                {
+                    let next = state.cycle_appearance();
+                    ui.set_appearance(next);
+                }
+            });
 
-            // Subtle non-elevated hint on Windows.
-            if cfg!(windows) && !state.elevated {
-                let hint = ui
-                    .row()
-                    .gap(4)
-                    .px(6)
-                    .py(2)
-                    .rounded_sm()
-                    .bg_muted()
-                    .children_with_response(|ui| {
-                        ui.icon(IconName::Shield)
-                            .size(12)
-                            .text_color(theme.muted_foreground);
-                        ui.text("Admin for MFT").text_sm().muted();
-                    })
-                    .1;
-                ui.tooltip(
-                    &hint,
-                    "Run as Administrator to unlock instant NTFS MFT scanning",
-                );
-            }
-
-            // Appearance toggle button (Auto / Light / Dark).
-            let icon = match state.appearance {
-                cpui::Appearance::System => IconName::Monitor,
-                cpui::Appearance::Light => IconName::Sun,
-                cpui::Appearance::Dark => IconName::Moon,
-            };
-            let btn = ui
-                .button(state.appearance_label())
-                .ghost()
-                .small()
-                .icon(icon)
-                .response();
-            ui.tooltip(&btn, "Cycle theme: System / Light / Dark");
-            if btn.clicked() {
-                let next = state.cycle_appearance();
-                ui.set_appearance(next);
-            }
-        });
+        // Integrated 2px progress / capacity line at the bottom edge of the header.
+        show_header_edge_line(ui, state);
+    });
 
     if let Some(path) = trigger_scan {
         let waker = ui.waker();
         state.start_scan(path, waker);
     }
-
-    ui.separator();
 }
 
-pub fn show_progress_strip(ui: &mut Ui<'_>, state: &AppState) {
-    let theme = ui.theme();
+fn show_header_edge_line(ui: &mut Ui<'_>, state: &AppState) {
+    let scan_phase_t = match &state.scan_status {
+        ScanStatus::Scanning { started_at, .. } => Some(started_at.elapsed().as_secs_f32()),
+        _ => None,
+    };
+    let is_error = matches!(state.scan_status, ScanStatus::Error(_));
+    let capacity_fraction = state.selected_volume().and_then(|vol| {
+        if vol.total_bytes > 0 {
+            Some((vol.used_bytes as f32 / vol.total_bytes as f32).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    });
 
-    ui.row()
-        .w_fill()
-        .h(26)
-        .px(12)
-        .gap(10)
-        .bg(theme.background)
-        .children(|ui| match &state.scan_status {
-            ScanStatus::Scanning {
-                progress,
-                started_at,
-                target,
-                ..
-            } => {
-                ui.spinner();
-                let elapsed = started_at.elapsed().as_secs_f32();
-                if let Some(p) = progress {
-                    ui.text(format_args!(
-                        "{}  {} files · {} folders · {}  ({elapsed:.1}s)",
-                        p.phase.label(),
-                        format_count(p.files_scanned),
-                        format_count(p.dirs_scanned),
-                        format_bytes(p.bytes_scanned),
-                    ))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true);
-                } else {
-                    ui.text(format_args!(
-                        "Scanning {}…  ({elapsed:.1}s)",
-                        target.display()
-                    ))
-                    .text_sm()
-                    .muted()
-                    .truncate()
-                    .tabular_nums(true);
+    ui.canvas(Sizing::FILL, 2)
+        .pointer_events_none()
+        .paint(|p| {
+            let (w, h) = p.size();
+            let t = *p.theme();
+            let track = t.border.alpha(0.45);
+
+            if let Some(elapsed) = scan_phase_t {
+                p.rect(Rect::new(0.0, 0.0, w, h), track);
+                // Smooth indeterminate sliding bar.
+                let seg_w = (w * 0.28).clamp(64.0, 260.0);
+                let cycle = (elapsed * 0.65).fract();
+                let x = -seg_w + cycle * (w + seg_w);
+                let x0 = x.max(0.0);
+                let x1 = (x + seg_w).min(w);
+                if x1 > x0 {
+                    p.rect(Rect::new(x0, 0.0, x1 - x0, h), t.accent);
                 }
-                ui.spacer();
-                ui.progress(None).w(140);
-            }
-            ScanStatus::Error(err) => {
-                ui.text(format_args!("Scan error: {err}"))
-                    .text_sm()
-                    .text_color(theme.danger)
-                    .truncate()
-                    .w_fill();
-            }
-            ScanStatus::Idle => {
-                // Capacity or scanned summary bar.
-                let fraction = if let Some(vol) = state.selected_volume() {
-                    if vol.total_bytes > 0 {
-                        (vol.used_bytes as f32 / vol.total_bytes as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    }
-                } else if state.tree.is_some() {
-                    1.0
+            } else if is_error {
+                p.rect(Rect::new(0.0, 0.0, w, h), t.danger);
+            } else if let Some(frac) = capacity_fraction {
+                p.rect(Rect::new(0.0, 0.0, w, h), track);
+                let fill_w = (w * frac).max(2.0).min(w);
+                let bar_color = if frac > 0.90 {
+                    t.danger.alpha(0.85)
+                } else if frac > 0.75 {
+                    t.warning.alpha(0.85)
                 } else {
-                    0.0
+                    t.accent.alpha(0.70)
                 };
-
-                // Thin 4px sleek bar.
-                ui.canvas(Sizing::FILL, 4)
-                    .pointer_events_none()
-                    .paint(|p| {
-                        let (w, h) = p.size();
-                        let t = *p.theme();
-                        p.rounded(Rect::new(0.0, 0.0, w, h), 2.0, t.muted);
-                        if fraction > 0.0 {
-                            let fill_w = (w * fraction).max(3.0).min(w);
-                            let bar_color = if fraction > 0.9 {
-                                t.danger
-                            } else if fraction > 0.75 {
-                                t.warning
-                            } else {
-                                t.accent
-                            };
-                            p.rounded(Rect::new(0.0, 0.0, fill_w, h), 2.0, bar_color);
-                        }
-                    });
-
-                // Minimal right-aligned summary.
-                if let Some(tree) = &state.tree {
-                    let root = tree.node(tree.root);
-                    ui.text(format_args!(
-                        "Scanned {} · {} files · {} folders",
-                        format_bytes(root.allocated_size),
-                        format_count(u64::from(root.file_count)),
-                        format_count(u64::from(root.dir_count)),
-                    ))
-                    .text_sm()
-                    .muted()
-                    .tabular_nums(true);
-                } else if let Some(vol) = state.selected_volume() {
-                    if vol.total_bytes > 0 {
-                        ui.text(format_args!(
-                            "{} used · {} free of {}",
-                            format_bytes(vol.used_bytes),
-                            format_bytes(vol.free_bytes),
-                            format_bytes(vol.total_bytes),
-                        ))
-                        .text_sm()
-                        .muted()
-                        .tabular_nums(true);
-                    }
-                } else {
-                    ui.text("Select a drive or folder to scan").text_sm().muted();
-                }
+                p.rect(Rect::new(0.0, 0.0, fill_w, h), bar_color);
+            } else {
+                p.rect(Rect::new(0.0, h - 1.0, w, 1.0), track);
             }
         });
-
-    ui.separator();
 }

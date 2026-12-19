@@ -1,12 +1,13 @@
+mod i18n;
 mod state;
 mod toolbar;
 mod tree_view;
 mod treemap_view;
 
-use cpui::{App, Appearance, BaseColor, Color, Options, Theme, Ui};
+use cpui::{App, Appearance, BaseColor, Color, IconName, Locale, Options, Theme, Ui};
 use rusttree_core::{format_bytes, format_count};
 
-use state::AppState;
+use state::{AppState, ScanStatus};
 
 struct RustTreeApp {
     state: AppState,
@@ -46,18 +47,15 @@ impl App for RustTreeApp {
         }
 
         ui.column().fill().children(|ui| {
-            // 1. Compact Top Toolbar (~44px).
-            toolbar::show_toolbar(ui, &mut self.state);
+            // 1. Single Unified Header Bar (48px) + integrated 2px progress/capacity line.
+            toolbar::show_header(ui, &mut self.state);
 
-            // 2. Sleek Capacity / Progress Strip (~26px).
-            toolbar::show_progress_strip(ui, &self.state);
-
-            // 3. Resizable Vertical Split: Upper Data View (~58%) / Lower Treemap (~42%).
+            // 2. Resizable Vertical Split: Upper Data View / Lower Treemap Card.
             let mut treemap_h = self.state.treemap_height;
             ui.resizable(&mut treemap_h)
                 .vertical()
                 .size_second()
-                .min(120)
+                .min(140)
                 .min_rest(180)
                 .first(|ui| {
                     tree_view::show_upper_panel(ui, &mut self.state);
@@ -67,7 +65,7 @@ impl App for RustTreeApp {
                 });
             self.state.treemap_height = treemap_h;
 
-            // 4. Minimal Bottom Status Bar (~26px).
+            // 3. Minimal Bottom Status Bar (28px).
             ui.separator();
             show_status_bar(ui, &mut self.state);
         });
@@ -76,20 +74,54 @@ impl App for RustTreeApp {
 
 fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
     let theme = ui.theme();
+    let lang = state.lang;
+    let tr = lang.tr();
     let notice = state.active_notice().map(str::to_string);
+    let mut toggle_lang = false;
 
     ui.row()
         .w_fill()
-        .h(26)
-        .px(12)
-        .gap(10)
+        .h(28)
+        .px(16)
+        .gap(12)
         .bg(theme.surface)
         .children(|ui| {
-            // Left: brief notice, or hovered treemap item, or selected row full path + size.
+            // Left: notice > live scan progress > scan error > hovered/selected path > idle.
             if let Some(msg) = notice {
                 ui.text(msg)
                     .text_sm()
                     .text_color(theme.accent)
+                    .truncate()
+                    .w_fill();
+            } else if let ScanStatus::Scanning {
+                progress,
+                started_at,
+                target,
+                ..
+            } = &state.scan_status
+            {
+                let elapsed = started_at.elapsed().as_secs_f32();
+                let line = if let Some(p) = progress {
+                    lang.format_scan_progress(
+                        p.phase,
+                        &format_count(p.files_scanned),
+                        &format_count(p.dirs_scanned),
+                        &format_bytes(p.bytes_scanned),
+                        elapsed,
+                    )
+                } else {
+                    lang.format_scanning_target(&target.display().to_string(), elapsed)
+                };
+                ui.text(line)
+                    .text_sm()
+                    .muted()
+                    .tabular_nums(true)
+                    .truncate()
+                    .w_fill();
+            } else if let ScanStatus::Error(err) = &state.scan_status {
+                ui.text(lang.format_scan_error(err))
+                    .text_sm()
+                    .text_color(theme.danger)
                     .truncate()
                     .w_fill();
             } else if let Some(tree) = &state.tree {
@@ -115,39 +147,64 @@ fn show_status_bar(ui: &mut Ui<'_>, state: &mut AppState) {
                         .w_fill();
                 }
             } else {
-                ui.text("Idle").text_sm().muted().w_fill();
+                ui.text(tr.status_idle).text_sm().muted().w_fill();
             }
 
-            // Right: total nodes count & engine badge.
+            // Right: subtle engine indicator, quiet Windows admin hint, and 繁中 / EN toggle.
             if let Some(tree) = &state.tree {
-                ui.vertical_separator();
-                ui.text(format_args!(
-                    "{} items",
-                    format_count(tree.node_count() as u64)
-                ))
-                .text_sm()
-                .muted()
-                .tabular_nums(true);
-                ui.text(tree.engine.label()).text_sm().muted();
+                ui.text(lang.engine_label(tree.engine))
+                    .text_sm()
+                    .muted();
+            }
+
+            if cfg!(windows) && !state.elevated {
+                let (_, hint_resp) = ui
+                    .row()
+                    .gap(4)
+                    .children_with_response(|ui| {
+                        ui.icon(IconName::Shield)
+                            .size(12)
+                            .text_color(theme.muted_foreground);
+                        ui.text(tr.admin_mft_hint).text_sm().muted();
+                    });
+                ui.tooltip(&hint_resp, tr.admin_mft_tooltip);
+            }
+
+            let lang_btn = ui
+                .button(lang.switch_label())
+                .ghost()
+                .small()
+                .response();
+            ui.tooltip(&lang_btn, lang.switch_tooltip());
+            if lang_btn.clicked() {
+                toggle_lang = true;
             }
         });
+
+    if toggle_lang {
+        let next = state.toggle_lang();
+        ui.set_locale(next.cpui_locale());
+    }
 }
 
 fn main() -> Result<(), cpui::Error> {
     let light = Theme::light()
         .with_base_color(BaseColor::Zinc)
         .with_accent(Color::hex(0x2563eb))
-        .compact();
+        .with_font_size(13.5)
+        .with_radius(8.0);
     let dark = Theme::dark()
         .with_base_color(BaseColor::Zinc)
         .with_accent(Color::hex(0x3b82f6))
-        .compact();
+        .with_font_size(13.5)
+        .with_radius(8.0);
 
     let options = Options::new("RustTree")
-        .size(1240, 820)
-        .min_size(860, 560)
+        .size(1280, 840)
+        .min_size(880, 580)
         .centered()
         .appearance(Appearance::System)
+        .locale(Locale::zh_tw())
         .themes(light, dark);
 
     cpui::run(options, RustTreeApp::new())

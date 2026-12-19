@@ -10,6 +10,8 @@ use rusttree_core::{
     VolumeInfo,
 };
 
+use crate::i18n::Lang;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
     Tree,
@@ -47,6 +49,7 @@ pub struct AppState {
     pub selected_target: String,
     pub custom_folder: Option<PathBuf>,
     pub appearance: Appearance,
+    pub lang: Lang,
     pub elevated: bool,
 
     pub tree: Option<DiskTree>,
@@ -94,6 +97,7 @@ impl AppState {
             selected_target,
             custom_folder: None,
             appearance: Appearance::System,
+            lang: Lang::ZhTw,
             elevated: rusttree_core::is_elevated(),
 
             tree: None,
@@ -208,7 +212,7 @@ impl AppState {
                 }
                 Err(ScanError::Cancelled) => {
                     self.scan_status = ScanStatus::Idle;
-                    self.set_notice("Scan cancelled");
+                    self.set_notice(self.lang.tr().notice_cancelled);
                 }
                 Err(err) => {
                     self.scan_status = ScanStatus::Error(err.to_string());
@@ -251,12 +255,9 @@ impl AppState {
         self.appearance
     }
 
-    pub fn appearance_label(&self) -> &'static str {
-        match self.appearance {
-            Appearance::System => "Auto",
-            Appearance::Light => "Light",
-            Appearance::Dark => "Dark",
-        }
+    pub fn toggle_lang(&mut self) -> Lang {
+        self.lang = self.lang.toggle();
+        self.lang
     }
 
     pub fn set_sort(&mut self, col: SortColumn) {
