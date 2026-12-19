@@ -1,6 +1,17 @@
-use std::path::{Path, PathBuf};
+mod mft;
+mod tree;
+mod treemap;
+mod volumes;
+mod walk;
+
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+pub use tree::{DiskTree, ExtensionStat, FileNode, SortColumn, SortOrder};
+pub use treemap::{TreemapLayout, TreemapRect};
+pub use volumes::{VolumeInfo, is_elevated, list_volumes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(pub u32);
@@ -102,183 +113,51 @@ impl std::fmt::Display for ScanError {
 
 impl std::error::Error for ScanError {}
 
-#[derive(Debug, Clone, Copy)]
-pub struct FileNode {
-    pub parent: NodeId,
-    pub first_child: NodeId,
-    pub next_sibling: NodeId,
-    pub name_offset: u32,
-    pub name_len: u16,
-    pub ext_id: u16,
-    pub logical_size: u64,
-    pub allocated_size: u64,
-    pub file_count: u32,
-    pub dir_count: u32,
-    pub modified_ts: i64,
-    pub is_dir: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct ExtensionStat {
-    pub ext: String,
-    pub color_rgb: u32,
-    pub allocated_size: u64,
-    pub logical_size: u64,
-    pub file_count: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortColumn {
-    Name,
-    AllocatedSize,
-    LogicalSize,
-    FileCount,
-    Modified,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortOrder {
-    Asc,
-    Desc,
-}
-
-impl SortOrder {
-    pub fn toggle(self) -> Self {
-        match self {
-            SortOrder::Asc => SortOrder::Desc,
-            SortOrder::Desc => SortOrder::Asc,
-        }
+/// Extracts the drive letter if `path` is a Windows volume root (e.g. `C:\`, `C:`, `C:/`).
+#[allow(dead_code)]
+fn volume_root_drive_letter(path: &Path) -> Option<char> {
+    let s = path.to_string_lossy();
+    let trimmed = s.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Some(bytes[0].to_ascii_uppercase() as char);
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct VolumeInfo {
-    pub path: String,
-    pub label: String,
-    pub fs_type: String,
-    pub total_bytes: u64,
-    pub free_bytes: u64,
-    pub used_bytes: u64,
-    pub supports_mft: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct TreemapRect {
-    pub node_id: NodeId,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub color_rgb: u32,
-    pub depth: u8,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct TreemapLayout {
-    pub rects: Vec<TreemapRect>,
-}
-
-impl TreemapLayout {
-    pub fn compute(
-        _tree: &DiskTree,
-        _root: NodeId,
-        _width: f32,
-        _height: f32,
-        _max_rects: usize,
-    ) -> Self {
-        Self::default()
+    if bytes.len() == 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return Some(bytes[0].to_ascii_uppercase() as char);
     }
-
-    pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
-        for r in self.rects.iter().rev() {
-            if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
-                return Some(r.node_id);
-            }
-        }
-        None
-    }
-}
-
-#[derive(Debug)]
-pub struct DiskTree {
-    pub root: NodeId,
-    pub root_path: PathBuf,
-    pub engine: ScanEngine,
-    pub elapsed_ms: u64,
-    pub skipped_entries: u64,
-    nodes: Vec<FileNode>,
-    names: String,
-    ext_stats: Vec<ExtensionStat>,
-}
-
-impl DiskTree {
-    pub fn node(&self, id: NodeId) -> &FileNode {
-        &self.nodes[id.index()]
-    }
-
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
-    }
-
-    pub fn name(&self, id: NodeId) -> &str {
-        let n = &self.nodes[id.index()];
-        let start = n.name_offset as usize;
-        let end = start + n.name_len as usize;
-        &self.names[start..end]
-    }
-
-    pub fn full_path(&self, _id: NodeId) -> String {
-        self.root_path.to_string_lossy().into_owned()
-    }
-
-    pub fn extension(&self, id: NodeId) -> &str {
-        let ext_id = self.nodes[id.index()].ext_id as usize;
-        self.ext_stats.get(ext_id).map(|e| e.ext.as_str()).unwrap_or("")
-    }
-
-    pub fn children(&self, _id: NodeId) -> Vec<NodeId> {
-        Vec::new()
-    }
-
-    pub fn sorted_children(&self, _id: NodeId, _col: SortColumn, _order: SortOrder) -> Vec<NodeId> {
-        Vec::new()
-    }
-
-    pub fn ancestors(&self, id: NodeId) -> Vec<NodeId> {
-        vec![id]
-    }
-
-    pub fn extension_stats(&self) -> &[ExtensionStat] {
-        &self.ext_stats
-    }
-
-    pub fn largest_files(&self, _limit: usize) -> Vec<NodeId> {
-        Vec::new()
-    }
-
-    pub fn search(&self, _query: &str, _limit: usize) -> Vec<NodeId> {
-        Vec::new()
-    }
-
-    pub fn color_for_node(&self, _id: NodeId) -> u32 {
-        0x64748b
-    }
-}
-
-pub fn list_volumes() -> Vec<VolumeInfo> {
-    Vec::new()
-}
-
-pub fn is_elevated() -> bool {
-    false
+    None
 }
 
 pub fn scan_path(
-    _path: &Path,
-    _options: ScanOptions,
-    _on_progress: impl Fn(ScanProgress) + Send + Sync,
+    path: &Path,
+    options: ScanOptions,
+    on_progress: impl Fn(ScanProgress) + Send + Sync,
 ) -> Result<DiskTree, ScanError> {
-    Err(ScanError::Io("not implemented yet".into()))
+    let start = Instant::now();
+
+    #[cfg(windows)]
+    if options.prefer_mft
+        && let Some(drive) = volume_root_drive_letter(path)
+    {
+        match mft::scan_ntfs_volume(drive, path, &options, &on_progress) {
+            Ok(mut tree) => {
+                tree.elapsed_ms = start.elapsed().as_millis() as u64;
+                return Ok(tree);
+            }
+            Err(ScanError::AccessDenied(_)) | Err(ScanError::NotNtfs(_)) => {
+                // Fall back automatically to parallel directory walk.
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    let mut tree = walk::scan_parallel(path, &options, &on_progress)?;
+    tree.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(tree)
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -329,4 +208,424 @@ pub fn format_timestamp(ts: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mft::{
+        DataRun, ExtUpdate, MftEntry, apply_usa_fixup, build_tree_from_mft, decode_data_runs,
+        filetime_to_unix_secs, parse_boot_sector, parse_mft_record,
+    };
+    use crate::tree::{DiskTreeBuilder, NO_EXT_LABEL};
+    use std::path::PathBuf;
+
+    /// Helper to build a synthetic 1024-byte NTFS `FILE` record with USA fixup applied in reverse.
+    fn make_synthetic_mft_record(flags: u16, attrs: &[Vec<u8>]) -> Vec<u8> {
+        let mut rec = vec![0u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        let usa_offset: u16 = 48;
+        let usa_count: u16 = 3; // USN + 2 sectors (512 + 512 = 1024)
+        rec[4..6].copy_from_slice(&usa_offset.to_le_bytes());
+        rec[6..8].copy_from_slice(&usa_count.to_le_bytes());
+        let first_attr: u16 = 56;
+        rec[20..22].copy_from_slice(&first_attr.to_le_bytes());
+        rec[22..24].copy_from_slice(&flags.to_le_bytes());
+
+        let mut pos = first_attr as usize;
+        for attr in attrs {
+            rec[pos..pos + attr.len()].copy_from_slice(attr);
+            pos += attr.len();
+        }
+        rec[pos..pos + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+
+        // Protect end of each 512-byte sector with USA (USN = 0x1234).
+        let usn = 0x1234u16.to_le_bytes();
+        rec[48..50].copy_from_slice(&usn);
+        let orig0 = [rec[510], rec[511]];
+        let orig1 = [rec[1022], rec[1023]];
+        rec[50..52].copy_from_slice(&orig0);
+        rec[52..54].copy_from_slice(&orig1);
+        rec[510..512].copy_from_slice(&usn);
+        rec[1022..1024].copy_from_slice(&usn);
+        rec
+    }
+
+    fn make_std_info_attr(modified_filetime: u64) -> Vec<u8> {
+        let total_len = 24 + 48;
+        let mut attr = vec![0u8; total_len];
+        attr[0..4].copy_from_slice(&0x10u32.to_le_bytes());
+        attr[4..8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        attr[8] = 0; // resident
+        attr[16..20].copy_from_slice(&48u32.to_le_bytes());
+        attr[20..22].copy_from_slice(&24u16.to_le_bytes());
+        attr[24 + 8..24 + 16].copy_from_slice(&modified_filetime.to_le_bytes());
+        attr
+    }
+
+    fn make_file_name_attr(parent_ref: u64, namespace: u8, name: &str) -> Vec<u8> {
+        let utf16: Vec<u16> = name.encode_utf16().collect();
+        let content_len = 66 + utf16.len() * 2;
+        let total_len = (24 + content_len).div_ceil(8) * 8;
+        let mut attr = vec![0u8; total_len];
+        attr[0..4].copy_from_slice(&0x30u32.to_le_bytes());
+        attr[4..8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        attr[8] = 0; // resident
+        attr[16..20].copy_from_slice(&(content_len as u32).to_le_bytes());
+        attr[20..22].copy_from_slice(&24u16.to_le_bytes());
+        attr[24..32].copy_from_slice(&parent_ref.to_le_bytes());
+        attr[24 + 64] = utf16.len() as u8;
+        attr[24 + 65] = namespace;
+        for (i, &ch) in utf16.iter().enumerate() {
+            let off = 24 + 66 + i * 2;
+            attr[off..off + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        attr
+    }
+
+    fn make_resident_data_attr(size: u32) -> Vec<u8> {
+        let total_len = (24 + size as usize).div_ceil(8) * 8;
+        let mut attr = vec![0u8; total_len];
+        attr[0..4].copy_from_slice(&0x80u32.to_le_bytes());
+        attr[4..8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        attr[8] = 0; // resident
+        attr[9] = 0; // unnamed
+        attr[16..20].copy_from_slice(&size.to_le_bytes());
+        attr[20..22].copy_from_slice(&24u16.to_le_bytes());
+        attr
+    }
+
+    fn make_non_resident_data_attr(
+        flags: u16,
+        alloc_size: u64,
+        real_size: u64,
+        compressed_size: Option<u64>,
+    ) -> Vec<u8> {
+        let total_len = if compressed_size.is_some() { 72 } else { 64 };
+        let mut attr = vec![0u8; total_len];
+        attr[0..4].copy_from_slice(&0x80u32.to_le_bytes());
+        attr[4..8].copy_from_slice(&(total_len as u32).to_le_bytes());
+        attr[8] = 1; // non-resident
+        attr[9] = 0; // unnamed
+        attr[12..14].copy_from_slice(&flags.to_le_bytes());
+        attr[16..24].copy_from_slice(&0u64.to_le_bytes()); // lowest_vcn = 0
+        attr[40..48].copy_from_slice(&alloc_size.to_le_bytes());
+        attr[48..56].copy_from_slice(&real_size.to_le_bytes());
+        if let Some(cs) = compressed_size {
+            attr[64..72].copy_from_slice(&cs.to_le_bytes());
+        }
+        attr
+    }
+
+    #[test]
+    fn test_boot_sector_parsing() {
+        let mut boot = [0u8; 512];
+        boot[3..11].copy_from_slice(b"NTFS    ");
+        boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+        boot[13] = 8; // 4096 bytes/cluster
+        boot[48..56].copy_from_slice(&786_432u64.to_le_bytes());
+        boot[64] = (-10i8) as u8; // 2^10 = 1024 bytes per MFT record
+
+        let parsed = parse_boot_sector(&boot).expect("valid NTFS boot sector");
+        assert_eq!(parsed.bytes_per_sector, 512);
+        assert_eq!(parsed.sectors_per_cluster, 8);
+        assert_eq!(parsed.bytes_per_cluster, 4096);
+        assert_eq!(parsed.mft_start_lcn, 786_432);
+        assert_eq!(parsed.record_size, 1024);
+
+        boot[3..11].copy_from_slice(b"MSDOS5.0");
+        assert!(matches!(parse_boot_sector(&boot), Err(ScanError::NotNtfs(_))));
+    }
+
+    #[test]
+    fn test_usa_fixup_and_mft_record_parsing() {
+        // 2025-01-01 00:00:00 UTC = Unix 1735689600
+        let unix_ts: u64 = 1_735_689_600;
+        let filetime = (unix_ts + 11_644_473_600) * 10_000_000;
+        assert_eq!(filetime_to_unix_secs(filetime), unix_ts as i64);
+
+        // DOS name first, then Win32 name — parser must prefer Win32 over DOS.
+        let mut rec = make_synthetic_mft_record(
+            0x0001, // in-use file
+            &[
+                make_std_info_attr(filetime),
+                make_file_name_attr(5, 2, "LONGFI~1.MP4"),
+                make_file_name_attr(5, 1, "LongFilenameVideo.MP4"),
+                make_non_resident_data_attr(0, 16_384, 15_000, None),
+            ],
+        );
+
+        let parsed = parse_mft_record(42, &mut rec, 512).expect("valid MFT record");
+        assert_eq!(parsed.record_idx, 42);
+        assert!(!parsed.is_dir);
+        assert_eq!(parsed.parent_ref, 5);
+        assert_eq!(parsed.name, "LongFilenameVideo.MP4");
+        assert_eq!(parsed.modified_ts, unix_ts as i64);
+        assert_eq!(parsed.logical_size, 15_000);
+        assert_eq!(parsed.allocated_size, 16_384);
+
+        // Compressed file must use compressed_size as allocated_size.
+        let mut comp_rec = make_synthetic_mft_record(
+            0x0001,
+            &[
+                make_file_name_attr(5, 3, "compressed.log"),
+                make_non_resident_data_attr(0x0001, 65_536, 60_000, Some(8_192)),
+            ],
+        );
+        let parsed_comp = parse_mft_record(43, &mut comp_rec, 512).expect("valid compressed rec");
+        assert_eq!(parsed_comp.logical_size, 60_000);
+        assert_eq!(parsed_comp.allocated_size, 8_192);
+
+        // Resident file has logical_size = content_size, allocated_size = 0.
+        let mut res_rec = make_synthetic_mft_record(
+            0x0001,
+            &[
+                make_file_name_attr(5, 3, "tiny.txt"),
+                make_resident_data_attr(128),
+            ],
+        );
+        let parsed_res = parse_mft_record(44, &mut res_rec, 512).expect("valid resident rec");
+        assert_eq!(parsed_res.logical_size, 128);
+        assert_eq!(parsed_res.allocated_size, 0);
+
+        // Corrupt USN must fail fixup.
+        let mut bad_rec = make_synthetic_mft_record(0x0001, &[make_file_name_attr(5, 3, "bad.bin")]);
+        bad_rec[510] ^= 0xFF;
+        assert!(!apply_usa_fixup(&mut bad_rec, 512));
+    }
+
+    #[test]
+    fn test_decode_data_runs() {
+        // Run 1: len_size=1, off_size=2 => header 0x21, len=0x10 (16), off=+0x0100 (256) => LCN 256
+        // Run 2: len_size=1, off_size=1 => header 0x11, len=0x08 (8), off=-16 (0xF0) => LCN 240
+        // Run 3: sparse len_size=1, off_size=0 => header 0x01, len=0x04 (4)
+        // Terminator: 0x00
+        let raw = [0x21, 0x10, 0x00, 0x01, 0x11, 0x08, 0xF0, 0x01, 0x04, 0x00];
+        let runs = decode_data_runs(&raw);
+        assert_eq!(
+            runs,
+            vec![
+                DataRun {
+                    lcn: 256,
+                    length_clusters: 16,
+                    is_sparse: false,
+                },
+                DataRun {
+                    lcn: 240,
+                    length_clusters: 8,
+                    is_sparse: false,
+                },
+                DataRun {
+                    lcn: 0,
+                    length_clusters: 4,
+                    is_sparse: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tree_rollup_sorting_search_and_stats() {
+        let mut b = DiskTreeBuilder::with_capacity(16, 256);
+        let root = b.add_node(NodeId::NONE, "C:\\", 0, 0, 100, true);
+        let dir_a = b.add_node(root, "Videos", 0, 0, 200, true);
+        let dir_b = b.add_node(root, "Docs", 0, 0, 150, true);
+
+        let f1 = b.add_node(dir_a, "movie.MP4", 900_000, 1_000_000, 300, false);
+        let f2 = b.add_node(dir_a, "clip.mp4", 450_000, 500_000, 250, false);
+        let f3 = b.add_node(dir_b, "readme", 1_000, 4_096, 400, false);
+        let f4 = b.add_node(dir_b, "notes.md", 2_000, 4_096, 350, false);
+
+        let tree = b.finalize(
+            root,
+            PathBuf::from("C:\\"),
+            ScanEngine::ParallelWalk,
+            5,
+            0,
+        );
+
+        assert_eq!(tree.node(root).allocated_size, 1_508_192);
+        assert_eq!(tree.node(root).logical_size, 1_353_000);
+        assert_eq!(tree.node(root).file_count, 4);
+        assert_eq!(tree.node(root).dir_count, 2);
+
+        assert_eq!(tree.node(dir_a).allocated_size, 1_500_000);
+        assert_eq!(tree.node(dir_a).file_count, 2);
+        assert_eq!(tree.extension(f1), "mp4");
+        assert_eq!(tree.extension(f3), NO_EXT_LABEL);
+        assert_eq!(tree.extension(f4), "md");
+
+        // Path reconstruction & ancestors
+        let expected_sep = if cfg!(windows) { '\\' } else { '/' };
+        assert_eq!(
+            tree.full_path(f1),
+            format!("C:\\Videos{expected_sep}movie.MP4")
+        );
+        assert_eq!(tree.ancestors(f1), vec![root, dir_a, f1]);
+
+        // Sorting
+        let by_size = tree.sorted_children(root, SortColumn::AllocatedSize, SortOrder::Desc);
+        assert_eq!(by_size, vec![dir_a, dir_b]);
+        let by_name = tree.sorted_children(root, SortColumn::Name, SortOrder::Asc);
+        assert_eq!(by_name, vec![dir_b, dir_a]);
+
+        // Extension stats sorted desc by allocated_size
+        let stats = tree.extension_stats();
+        assert_eq!(stats[0].ext, "mp4");
+        assert_eq!(stats[0].allocated_size, 1_500_000);
+        assert_eq!(stats[0].file_count, 2);
+
+        // Largest files
+        let largest = tree.largest_files(2);
+        assert_eq!(largest, vec![f1, f2]);
+
+        // Case-insensitive search sorted by allocated_size desc
+        let found = tree.search("mp4", 10);
+        assert_eq!(found, vec![f1, f2]);
+    }
+
+    #[test]
+    fn test_treemap_bounds_non_overlap_and_hit_test() {
+        let mut b = DiskTreeBuilder::with_capacity(16, 256);
+        let root = b.add_node(NodeId::NONE, "root", 0, 0, 0, true);
+        let d1 = b.add_node(root, "big", 0, 0, 0, true);
+        let _f1 = b.add_node(d1, "a.bin", 600, 600, 0, false);
+        let _f2 = b.add_node(d1, "b.bin", 400, 400, 0, false);
+        let _f3 = b.add_node(root, "c.mp4", 500, 500, 0, false);
+        let _f4 = b.add_node(root, "d.rs", 250, 250, 0, false);
+        let tree = b.finalize(root, PathBuf::from("root"), ScanEngine::ParallelWalk, 1, 0);
+
+        let w = 800.0f32;
+        let h = 600.0f32;
+        let layout = TreemapLayout::compute(&tree, root, w, h, 200);
+        assert!(!layout.rects.is_empty());
+
+        // Every rect must stay strictly within [0, w] x [0, h] with positive dimensions.
+        for r in &layout.rects {
+            assert!(r.x >= -0.001 && r.y >= -0.001);
+            assert!(r.w > 0.0 && r.h > 0.0);
+            assert!(r.x + r.w <= w + 0.01);
+            assert!(r.y + r.h <= h + 0.01);
+        }
+
+        // Depth-0 sibling rects must not overlap each other.
+        let top: Vec<&TreemapRect> = layout.rects.iter().filter(|r| r.depth == 0).collect();
+        assert_eq!(top.len(), 3);
+        for i in 0..top.len() {
+            for j in (i + 1)..top.len() {
+                let a = top[i];
+                let b = top[j];
+                let overlap_x = a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01;
+                let overlap_y = a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
+                assert!(!(overlap_x && overlap_y), "siblings overlapped: {a:?} vs {b:?}");
+            }
+        }
+
+        // Hit-test the center of every leaf rect -> must return that rect's node_id.
+        for r in layout.rects.iter().filter(|r| !tree.node(r.node_id).is_dir) {
+            let cx = r.x + r.w * 0.5;
+            let cy = r.y + r.h * 0.5;
+            assert_eq!(layout.hit_test(cx, cy), Some(r.node_id));
+        }
+    }
+
+    #[test]
+    fn test_real_workspace_scan() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let opts = ScanOptions {
+            prefer_mft: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let tree = scan_path(&manifest_dir, opts, |_| {}).expect("scan rusttree-core crate");
+        assert!(tree.node_count() >= 5);
+        assert!(tree.node(tree.root).allocated_size > 0);
+        assert!(tree.node(tree.root).file_count >= 5);
+        assert!(!tree.search("Cargo.toml", 10).is_empty());
+        assert!(!tree.extension_stats().is_empty());
+    }
+
+    #[test]
+    fn test_build_tree_from_mft_with_orphans_and_ext_record() {
+        let mut record_to_entry = vec![u32::MAX; 30];
+        let entries = vec![
+            MftEntry {
+                record_idx: 5,
+                parent_ref: 5,
+                name: ".".into(),
+                logical_size: 0,
+                allocated_size: 0,
+                modified_ts: 100,
+                is_dir: true,
+                has_data: false,
+                has_name: true,
+            },
+            MftEntry {
+                record_idx: 20,
+                parent_ref: 5,
+                name: "Games".into(),
+                logical_size: 0,
+                allocated_size: 0,
+                modified_ts: 200,
+                is_dir: true,
+                has_data: false,
+                has_name: true,
+            },
+            // Base record whose $DATA lives in an extension record
+            MftEntry {
+                record_idx: 21,
+                parent_ref: 20,
+                name: "huge.pak".into(),
+                logical_size: 0,
+                allocated_size: 0,
+                modified_ts: 300,
+                is_dir: false,
+                has_data: false,
+                has_name: true,
+            },
+            // Orphan pointing to deleted parent record 99
+            MftEntry {
+                record_idx: 22,
+                parent_ref: 99,
+                name: "orphan.tmp".into(),
+                logical_size: 1234,
+                allocated_size: 4096,
+                modified_ts: 400,
+                is_dir: false,
+                has_data: true,
+                has_name: true,
+            },
+        ];
+        record_to_entry[5] = 0;
+        record_to_entry[20] = 1;
+        record_to_entry[21] = 2;
+        record_to_entry[22] = 3;
+
+        let ext_updates = vec![ExtUpdate {
+            base_ref: 21,
+            parent_ref: 0,
+            name: String::new(),
+            logical_size: 10_000_000,
+            allocated_size: 10_002_432,
+            modified_ts: 0,
+            has_data: true,
+            has_name: false,
+        }];
+
+        let tree = build_tree_from_mft(entries, &record_to_entry, ext_updates, Path::new("C:\\"));
+        assert_eq!(tree.engine, ScanEngine::NtfsMft);
+        assert_eq!(tree.node_count(), 3); // root + Games + huge.pak (orphan skipped)
+        assert_eq!(tree.node(tree.root).allocated_size, 10_002_432);
+        assert_eq!(tree.node(tree.root).logical_size, 10_000_000);
+        assert_eq!(tree.node(tree.root).file_count, 1);
+        assert_eq!(tree.node(tree.root).dir_count, 1);
+        assert!(tree.search("orphan", 10).is_empty());
+        assert_eq!(tree.search("huge.pak", 10).len(), 1);
+    }
+
+    #[test]
+    fn test_list_volumes_smoke() {
+        let vols = list_volumes();
+        assert!(!vols.is_empty());
+        let _ = is_elevated();
+    }
 }
